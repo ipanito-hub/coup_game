@@ -19,6 +19,10 @@ jobs:
             
           pip install --upgrade pip
           pip install buildozer cython==0.29.37
+          
+          # ЗАСТАВЛЯЕМ PIP СОБИРАТЬ ИЗ ИСХОДНИКОВ ВНУТРИ P4A
+          echo "export PIP_NO_BINARY=charset-normalizer" >> $GITHUB_ENV
+          
       - name: Build with Buildozer
         run: buildozer -v android debug
       - name: Upload APK
