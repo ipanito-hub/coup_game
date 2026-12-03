@@ -15,3 +15,6 @@ android.ndk = 25b
 android.archs = arm64-v8a, armeabi-v7a
 android.allow_backup = True
 android.accept_sdk_license = True
+
+# ЗАСТАВЛЯЕМ СБОРЩИК ИГНОРИРОВАТЬ ПРОБЛЕМНЫЕ БИНАРНИКИ
+android.p4a_whitelist = charset-normalizer
