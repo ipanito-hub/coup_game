@@ -22,7 +22,6 @@ jobs:
           
       - name: Build with Buildozer
         env:
-          # Заставляем pip собирать из исходников, если нет бинарника
           PIP_NO_BINARY: charset-normalizer
         run: buildozer -v android debug
       - name: Upload APK
