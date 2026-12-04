@@ -16,5 +16,6 @@ android.archs = arm64-v8a, armeabi-v7a
 android.allow_backup = True
 android.accept_sdk_license = True
 
-# ЗАСТАВЛЯЕМ СБОРЩИК ИГНОРИРОВАТЬ ПРОБЛЕМНЫЕ БИНАРНИКИ
-android.p4a_whitelist = charset-normalizer
+# Принудительно собираем проблемные пакеты из исходников
+android.skip_update = True
+android.p4a_whitelist = charset-normalizer,urllib3,requests
