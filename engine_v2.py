@@ -1,5 +1,6 @@
 # engine_v2.py — итеративный движок «Переворота» (Coup)
 import random
+from collections import Counter
 
 ROLES = ["Губернатор", "Убийца", "Княжна", "Полицейский", "Следователь"]
 
@@ -62,8 +63,6 @@ class Game:
 
     def add_log(self, text):
         self.log.append(text)
-        if len(self.log) > 100:
-            self.log.pop(0)
 
     def alive_players(self):
         return [p for p in self.players if p.alive]
@@ -123,8 +122,11 @@ class CoupEngine:
                   lambda choice: self._reveal(player, choice, callback))
 
     def _reveal(self, player, card, callback):
-        if card in player.influence:
-            player.influence.remove(card)
+        if card not in player.influence:
+            self.lose_influence(player, callback)
+            return
+
+        player.influence.remove(card)
         player.revealed.append(card)
         self.g.add_log(f"  [КАРТА] {player.name} вскрывает: {card}")
         callback()
@@ -305,19 +307,15 @@ class CoupEngine:
             actor.coins += amount
             self.g.add_log(f"  [КРАЖА] {actor.name} крадёт {amount} монет у {target.name}")
         elif a == "exchange":
-            # Определяем, сколько карт нужно взять из колоды (столько же, сколько в руке)
-            count_to_draw = len(actor.influence)
-            drawn_cards = []
-            for _ in range(count_to_draw):
+            count = len(actor.influence)
+            pool = list(actor.influence)
+            for _ in range(2):
                 card = self.draw_card()
-                if card:
-                    drawn_cards.append(card)
-                    
-            pool = actor.influence + drawn_cards
-            count_to_keep = len(actor.influence)
-            
-            self._ask("exchange", (actor, pool, count_to_keep),
-                      lambda chosen: self._finish_exchange(actor, chosen))
+                if card is not None:
+                    pool.append(card)
+
+            self._ask("exchange", (actor, pool, count),
+                      lambda chosen: self._finish_exchange(actor, pool, count, chosen))
             return
         if a == "assassinate":
             self.g.add_log(f"  [УБИЙСТВО] {actor.name} убивает {target.name}")
@@ -328,10 +326,27 @@ class CoupEngine:
             return
         self.end_turn()
 
-    def _finish_exchange(self, actor, chosen):
-        for c in actor.influence:
-            self.return_card(c)
+    def _finish_exchange(self, actor, pool, count, chosen):
+        available = Counter(pool)
+        if (
+            not isinstance(chosen, (list, tuple))
+            or len(chosen) != count
+            or any(not isinstance(card, str) for card in chosen)
+        ):
+            self._ask("exchange", (actor, pool, count),
+                      lambda answer: self._finish_exchange(actor, pool, count, answer))
+            return
+
+        kept = Counter(chosen)
+        if any(quantity > available[card] for card, quantity in kept.items()):
+            self._ask("exchange", (actor, pool, count),
+                      lambda answer: self._finish_exchange(actor, pool, count, answer))
+            return
+
+        returned = list((available - kept).elements())
         actor.influence = list(chosen)
+        self.g.deck.extend(returned)
+        self.g.rng.shuffle(self.g.deck)
         self.end_turn()
 
     # ---------- конец хода ----------
