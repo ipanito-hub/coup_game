@@ -2,6 +2,7 @@ import socket
 import threading
 import json
 
+
 class NetworkHost:
     def __init__(self, port=5555):
         self.port = port
@@ -10,7 +11,7 @@ class NetworkHost:
         self.sock.bind(('0.0.0.0', port))
         self.sock.listen(5)
         self.clients = []
-        self.client_names = []  # буфер имён
+        self.client_names = []
         self.running = True
         self.on_action = None
         self.on_answer = None
@@ -39,35 +40,58 @@ class NetworkHost:
                 break
 
     def _client_loop(self, conn):
+        buffer = ""
         while self.running:
             try:
                 data = conn.recv(4096)
-                if not data: break
-                message = json.loads(data.decode('utf-8'))
-                t = message.get("type")
-                if t == "hello":
-                    self.client_names.append(message.get("name", "Клиент"))
-                    if self.on_hello:
-                        self.on_hello(message.get("name"))
-                elif t == "action" and self.on_action:
-                    self.on_action(message["action"], message.get("target"))
-                elif t == "answer" and self.on_answer:
-                    self.on_answer(message["answer"])
+                if not data:
+                    break
+                buffer += data.decode('utf-8')
+                while '\n' in buffer:
+                    line, buffer = buffer.split('\n', 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    message = json.loads(line)
+                    t = message.get("type")
+                    if t == "hello":
+                        self.client_names.append(message.get("name", "Клиент"))
+                        if self.on_hello:
+                            self.on_hello(message.get("name"))
+                    elif t == "action" and self.on_action:
+                        self.on_action(message["action"], message.get("target"))
+                    elif t == "answer" and self.on_answer:
+                        self.on_answer(message["answer"])
             except (OSError, json.JSONDecodeError):
                 break
-        conn.close()
-        if conn in self.clients: self.clients.remove(conn)
+        try:
+            conn.close()
+        except OSError:
+            pass
+        if conn in self.clients:
+            self.clients.remove(conn)
 
     def broadcast(self, message):
-        data = json.dumps(message, ensure_ascii=False).encode('utf-8')
+        payload = (json.dumps(message, ensure_ascii=False) + '\n').encode('utf-8')
         for conn in self.clients[:]:
-            try: conn.sendall(data)
-            except OSError: self.clients.remove(conn)
+            try:
+                conn.sendall(payload)
+            except OSError:
+                if conn in self.clients:
+                    self.clients.remove(conn)
 
     def stop(self):
         self.running = False
-        for conn in self.clients: conn.close()
-        self.sock.close()
+        for conn in self.clients:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self.clients.clear()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 class NetworkClient:
@@ -81,26 +105,40 @@ class NetworkClient:
         self.thread.start()
 
     def _recv_loop(self):
+        buffer = ""
         while self.running:
             try:
                 data = self.sock.recv(4096)
-                if not data: break
-                message = json.loads(data.decode('utf-8'))
-                if message.get("type") == "state" and self.on_state:
-                    self.on_state(message["data"])
-                elif self.on_event:
-                    self.on_event(message)
+                if not data:
+                    break
+                buffer += data.decode('utf-8')
+                while '\n' in buffer:
+                    line, buffer = buffer.split('\n', 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    message = json.loads(line)
+                    if message.get("type") == "state" and self.on_state:
+                        self.on_state(message["data"])
+                    elif self.on_event:
+                        self.on_event(message)
             except (OSError, json.JSONDecodeError):
                 break
-        self.sock.close()
+        self.stop()
 
     def send(self, message):
-        try: self.sock.sendall(json.dumps(message, ensure_ascii=False).encode('utf-8'))
-        except OSError: pass
+        try:
+            payload = (json.dumps(message, ensure_ascii=False) + '\n').encode('utf-8')
+            self.sock.sendall(payload)
+        except OSError:
+            pass
 
     def stop(self):
         self.running = False
-        self.sock.close()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 class NetworkGame:
@@ -110,6 +148,8 @@ class NetworkGame:
         self.game = None
 
     def broadcast_state(self):
-        if not self.is_host or not self.game: return
+        if not self.is_host or not self.game:
+            return
         from engine_v2 import game_to_dict
-        self.net.broadcast({"type": "state", "data": game_to_dict(self.game)})
+        state = game_to_dict(self.game)
+        self.net.broadcast({"type": "state", "data": state})
