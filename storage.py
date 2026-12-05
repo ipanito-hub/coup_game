@@ -2,9 +2,24 @@
 import json
 import os
 from pathlib import Path
+import sys
 
-DEFAULT_DIR = Path.home() / ".coup_game"
+def get_save_dir() -> Path:
+    # На Android домашней директории нет — пишем во внутреннее хранилище приложения
+    if "ANDROID_ARGUMENT" in sys.modules or "android" in sys.platform.lower():
+        from kivy.app import App
+        app = App.get_running_app()
+        if app and app.user_data_dir:
+            path = Path(app.user_data_dir)
+        else:
+            path = Path(".")
+    else:
+        path = Path.home() / ".coup_game"
+    
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
+SAVE_DIR = get_save_dir()
 
 class Storage:
     def __init__(self, base_dir=None):
