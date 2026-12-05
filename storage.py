@@ -1,29 +1,40 @@
-# storage.py — профили, автосохранение, статистика. Без Kivy.
+# storage.py — профили, автосохранение, статистика.
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
-def get_save_dir() -> Path:
-    # На Android домашней директории нет — пишем во внутреннее хранилище приложения
-    if "ANDROID_ARGUMENT" in sys.modules or "android" in sys.platform.lower():
-        from kivy.app import App
-        app = App.get_running_app()
-        if app and app.user_data_dir:
-            path = Path(app.user_data_dir)
-        else:
+
+def get_storage_dir() -> Path:
+    """Определяет безопасную директорию для записи данных на любой ОС."""
+    # Проверка среды Android (python-for-android задает эти переменные)
+    android_private = os.environ.get("ANDROID_PRIVATE")
+    if android_private:
+        path = Path(android_private)
+    elif "ANDROID_ARGUMENT" in sys.modules or "android" in sys.platform.lower():
+        try:
+            from kivy.app import App
+            app = App.get_running_app()
+            path = Path(app.user_data_dir) if app and app.user_data_dir else Path(".")
+        except Exception:
             path = Path(".")
     else:
+        # Для ПК (Windows, macOS, Linux)
         path = Path.home() / ".coup_game"
-    
-    path.mkdir(parents=True, exist_ok=True)
+
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        path = Path(".")
     return path
 
-SAVE_DIR = get_save_dir()
+
+DEFAULT_DIR = get_storage_dir()
+
 
 class Storage:
     def __init__(self, base_dir=None):
-        self.base = Path(base_dir) if base_dir else DEFAULT_DIR
+        self.base = Path(base_dir) if base_dir else get_storage_dir()
         self.base.mkdir(parents=True, exist_ok=True)
         self.profiles_path = self.base / "profiles.json"
         self.save_path = self.base / "savegame.json"
@@ -41,9 +52,12 @@ class Storage:
 
     def _save_profiles(self):
         tmp = self.profiles_path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.profiles, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.profiles_path)   # атомарная замена
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.profiles, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.profiles_path)
+        except OSError as e:
+            print(f"[Storage] Ошибка сохранения профилей: {e}")
 
     def list_profiles(self):
         return sorted(self.profiles.keys())
@@ -87,12 +101,14 @@ class Storage:
 
     # ---------- сохранение партии ----------
     def save_game(self, state):
-        print(f"[Storage] Попытка сохранения в {self.save_path}")
         tmp = self.save_path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.save_path)
-        print("[Storage] Сохранено успешно!")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.save_path)
+            print(f"[Storage] Сохранено успешно в {self.save_path}")
+        except OSError as e:
+            print(f"[Storage] Ошибка записи сохранения: {e}")
 
     def load_game(self):
         if not self.save_path.exists():
@@ -107,5 +123,8 @@ class Storage:
         return self.save_path.exists()
 
     def clear_save(self):
-        if self.save_path.exists():
-            self.save_path.unlink()
+        try:
+            if self.save_path.exists():
+                self.save_path.unlink(missing_ok=True)
+        except OSError:
+            pass
