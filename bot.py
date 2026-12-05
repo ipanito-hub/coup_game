@@ -2,8 +2,10 @@
 # Скрытая сложность + динамическое «настроение» + рандомизация.
 
 import random
-from engine import ACTION_ROLE, BLOCKERS, ACTION_NAMES
+from engine_v2 import ACTION_ROLE, BLOCKERS, ACTION_NAMES
 
+# Обратный маппинг с русского на английский для надежности
+RU_TO_EN_ACTION = {v: k for k, v in ACTION_NAMES.items()}
 
 class Bot:
     """Один бот. Уровень скрыт, настроение дрейфует."""
@@ -32,14 +34,18 @@ class Bot:
 
     # ---------- реакция на оспаривание действия ----------
     def decide_challenge(self, action, callback, game=None):
-        role = ACTION_ROLE.get(action)
+        # Поддерживаем и английские ('tax'), и русские ('Налог') имена
+        en_action = RU_TO_EN_ACTION.get(action, action)
+        role = ACTION_ROLE.get(en_action)
         if not role:
             callback(False)
             return
+
         # Чем больше копий роли уже вскрыто — тем вероятнее блеф
         revealed = 0
         if game:
             revealed = sum(1 for p in game.players for c in p.revealed if c == role)
+            
         chance = self._base_challenge() + 0.12 * revealed + 0.15 * (self.mood - 0.5)
         chance = max(0.02, min(0.9, chance))
         yes = self.rng.random() < chance
@@ -49,15 +55,18 @@ class Bot:
 
     # ---------- реакция на блокировку ----------
     def decide_block(self, action, my_hand, callback, game=None):
-        roles = BLOCKERS.get(action, [])
+        en_action = RU_TO_EN_ACTION.get(action, action)
+        roles = BLOCKERS.get(en_action, [])
         if not roles:
             callback(None)
             return
+
         # Если реально есть роль — блокируем почти всегда
         for r in roles:
             if r in my_hand:
                 callback(r)
                 return
+
         # Иначе блефуем с шансом, зависящим от уровня и настроения
         chance = self._base_block_bluff() + 0.10 * (self.mood - 0.5)
         chance = max(0.0, min(0.4, chance))
@@ -77,7 +86,7 @@ class Bot:
 
     # ---------- выбор карты для вскрытия ----------
     def choose_lose(self, my_hand, callback):
-        # Приоритет: вскрыть менее ценную роль
+        # Приоритет: сбросить менее ценную роль
         priority = ["Следователь", "Полицейский", "Княжна", "Губернатор", "Убийца"]
         for r in priority:
             if r in my_hand:
@@ -86,20 +95,12 @@ class Bot:
         callback(self.rng.choice(my_hand))
 
     # ---------- обмен (Следователь) ----------
-    def choose_exchange(self, pool, callback):
-        # Оставляем две самые «сильные» роли
+    def choose_exchange(self, pool, callback, count=2):
+        # Приоритет: оставить наиболее сильные роли (с учетом дубликатов в пуле)
         priority = ["Убийца", "Губернатор", "Княжна", "Полицейский", "Следователь"]
-        keep = []
-        for r in priority:
-            if r in pool and len(keep) < 2:
-                keep.append(r)
-        if len(keep) < 2:
-            for c in pool:
-                if c not in keep:
-                    keep.append(c)
-                if len(keep) == 2:
-                    break
-        callback(keep[:2])
+        sorted_pool = sorted(pool, key=lambda c: priority.index(c) if c in priority else 99)
+        # Оставляем ровно count лучших карт
+        callback(sorted_pool[:count])
 
     # ---------- выбор действия ----------
     def choose_action(self, me, game, callback):
@@ -109,7 +110,7 @@ class Bot:
             callback(("income", None))
             return
 
-        # Обязательный переворот при 10+ монетах
+        # Обязательный переворот при 10+ монетах (правило игры)
         if me.coins >= 10:
             target = self._pick_target(opponents, me)
             callback(("coup", target))
@@ -142,11 +143,17 @@ class Bot:
 
         target = None
         if action in ("assassinate", "steal", "coup"):
-            target = self._pick_target(opponents, me)
+            target = self._pick_target(opponents, me, prefer_coins=(action == "steal"))
         callback((action, target))
 
     # ---------- выбор цели ----------
-    def _pick_target(self, opponents, me):
+    def _pick_target(self, opponents, me, prefer_coins=False):
+        # Если воруем — выбираем из тех, у кого реально есть монеты
+        if prefer_coins:
+            with_coins = [op for op in opponents if op.coins > 0]
+            if with_coins:
+                opponents = with_coins
+
         # «Сложный» бот чаще бьёт лидера по монетам, остальные — случайно
         if self.level == "hard" and self.rng.random() < 0.6:
             return max(opponents, key=lambda p: p.coins)
