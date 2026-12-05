@@ -4,7 +4,7 @@ import json
 
 
 class NetworkHost:
-    def __init__(self, port=5555):
+    def __init__(self, port=37555):
         self.port = port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -21,14 +21,27 @@ class NetworkHost:
 
     @staticmethod
     def get_local_ip():
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+    # 1. Пробуем через внешний UDP-сокет
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.5)
+        s.connect(("192.168.255.255", 1)) # Локальный широковещательный адрес не требует интернета
+        ip = s.getsockname()[0]
+        s.close()
+        if not ip.startswith("127."):
             return ip
-        except Exception:
-            return "127.0.0.1"
+    except Exception:
+        pass
+
+    # 2. Fallback через имя хоста
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+
+    return "127.0.0.1"
 
     def _accept_loop(self):
         while self.running:
@@ -95,7 +108,7 @@ class NetworkHost:
 
 
 class NetworkClient:
-    def __init__(self, host_ip='127.0.0.1', port=5555, on_state=None, on_event=None):
+    def __init__(self, host_ip='127.0.0.1', port=37555, on_state=None, on_event=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.connect((host_ip, port))
         self.running = True
