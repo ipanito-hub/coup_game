@@ -2,9 +2,11 @@ import socket
 import threading
 import json
 
+DEFAULT_PORT = 37555
+
 
 class NetworkHost:
-    def __init__(self, port=37555):
+    def __init__(self, port=DEFAULT_PORT):
         self.port = port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -21,27 +23,39 @@ class NetworkHost:
 
     @staticmethod
     def get_local_ip():
-    # 1. Пробуем через внешний UDP-сокет
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(0.5)
-        s.connect(("192.168.255.255", 1)) # Локальный широковещательный адрес не требует интернета
-        ip = s.getsockname()[0]
-        s.close()
-        if not ip.startswith("127."):
-            return ip
-    except Exception:
-        pass
+        # 1. Попытка через подключение к внешнему роутеру (даже без интернета)
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.5)
+            s.connect(("192.168.255.255", 1))
+            ip = s.getsockname()[0]
+            s.close()
+            if not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
 
-    # 2. Fallback через имя хоста
-    try:
-        ip = socket.gethostbyname(socket.gethostname())
-        if not ip.startswith("127."):
-            return ip
-    except Exception:
-        pass
+        # 2. Попытка через публичный DNS (если есть интернет)
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.5)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
 
-    return "127.0.0.1"
+        # 3. Fallback через имя хоста
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+            if not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
+
+        return "127.0.0.1"
 
     def _accept_loop(self):
         while self.running:
@@ -83,6 +97,8 @@ class NetworkHost:
             pass
         if conn in self.clients:
             self.clients.remove(conn)
+        if self.on_disconnect:
+            self.on_disconnect()
 
     def broadcast(self, message):
         payload = (json.dumps(message, ensure_ascii=False) + '\n').encode('utf-8')
@@ -108,12 +124,13 @@ class NetworkHost:
 
 
 class NetworkClient:
-    def __init__(self, host_ip='127.0.0.1', port=37555, on_state=None, on_event=None):
+    def __init__(self, host_ip='127.0.0.1', port=DEFAULT_PORT, on_state=None, on_event=None, on_disconnect=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.connect((host_ip, port))
         self.running = True
         self.on_state = on_state
         self.on_event = on_event
+        self.on_disconnect = on_disconnect
         self.thread = threading.Thread(target=self._recv_loop, daemon=True)
         self.thread.start()
 
@@ -137,6 +154,11 @@ class NetworkClient:
                         self.on_event(message)
             except (OSError, json.JSONDecodeError):
                 break
+        
+        was_running = self.running
+        self.stop()
+        if was_running and self.on_disconnect:
+            self.on_disconnect()
         self.stop()
 
     def send(self, message):
