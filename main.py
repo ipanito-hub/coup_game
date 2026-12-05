@@ -11,6 +11,45 @@ from kivy.graphics import Color, Rectangle, RoundedRectangle
 from kivy.metrics import dp
 from kivy.animation import Animation
 from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.core.audio import SoundLoader
+from kivy.core.window import Window
+
+class CoupApp(App):
+    def build(self):
+        Window.bind(on_keyboard=self._on_key_down)
+        sm = ScreenManager()
+        # ... твои экраны ...
+        return sm
+
+    def _on_key_down(self, window, key, scancode, codepoint, modifier):
+        # 27 — код клавиши Back на Android и Esc на ПК
+        if key == 27:
+            sm = self.root
+            if sm.current in ("setup", "stats", "rules", "network_menu"):
+                sm.current = "menu"
+                return True  # Событие обработано, не выходим из приложения
+            elif sm.current in ("host", "client"):
+                # Отключаем сеть при выходе
+                screen = sm.get_screen(sm.current)
+                if hasattr(screen, "_cancel"):
+                    screen._cancel()
+                sm.current = "network_menu"
+                return True
+            elif sm.current == "game":
+                # Во время игры возврат в меню
+                sm.current = "menu"
+                return True
+        return False
+
+def play_sound(sound_type="click"):
+    # Kivy автоматически воспроизводит wav/ogg/mp3 на Android через OpenSL/SDL2
+    filename = "click.wav" if sound_type == "click" else "error.wav"
+    if os.path.exists(filename):
+        sound = SoundLoader.load(filename)
+        if sound:
+            sound.play()
 
 from engine_v2 import (
     Game, CoupEngine, Player, ACTION_NAMES, BLOCKERS,
@@ -55,6 +94,7 @@ def make_input(text="", hint=""):
 class CardWidget(ButtonBehavior, Label):
     def __init__(self, text, is_clickable=False, on_click=None, **kwargs):
         super().__init__(text="", **kwargs)
+        self.card_name = text
         self.size_hint = (None, None)
         self.size = (dp(90), dp(130))
         self.halign = "center"
@@ -119,8 +159,7 @@ class CardWidget(ButtonBehavior, Label):
 
     def on_press(self):
         if self.is_clickable and self.on_click:
-            self.on_click(self.text.split('\n')[0].replace('[b]', '').replace('[/b]', ''), self)
-
+            self.on_click(self.card_name, self)
 
 class MenuScreen(Screen):
     def __init__(self, **kw):
@@ -297,7 +336,7 @@ class RulesScreen(Screen):
         content.bind(minimum_height=content.setter("height"))
         lbl = Label(text=text, markup=True, size_hint_y=None, halign="left", valign="top", font_size=dp(16))
         lbl.bind(width=lambda *x: setattr(lbl, "text_size", (lbl.width, None)))
-        lbl.bind(texture_size=lbl.setter("size"))
+        lbl.bind(texture_size=lambda widget, size: setattr(widget, "height", size[1]))
         content.add_widget(lbl)
         scroll = ScrollView(size_hint=(1, 0.82))
         scroll.add_widget(content)
@@ -386,16 +425,65 @@ class GameScreen(Screen):
             self.bg_rect = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
 
-        root = BoxLayout(orientation="vertical", padding=5, spacing=5)
-        self.status_box = BoxLayout(orientation="vertical", size_hint=(1, 0.2), spacing=2)
-        root.add_widget(self.status_box)
-        self.log_box = BoxLayout(orientation="vertical", size_hint_y=None)
+        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+
+        self.status_box = BoxLayout(
+            orientation="vertical", size_hint_y=None, spacing=dp(4)
+        )
+        self.status_box.bind(minimum_height=self.status_box.setter("height"))
+        self.status_scroll = ScrollView(
+            size_hint_y=None, height=0, do_scroll_x=False, bar_width=dp(3)
+        )
+        self.status_scroll.add_widget(self.status_box)
+        root.add_widget(self.status_scroll)
+
+        self.log_box = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            padding=(dp(8), dp(4)),
+            spacing=dp(4),
+        )
         self.log_box.bind(minimum_height=self.log_box.setter("height"))
-        scroll = ScrollView(size_hint=(1, 0.3)); scroll.add_widget(self.log_box)
-        root.add_widget(scroll)
-        self.actions_bar = BoxLayout(size_hint=(1, 0.2)); root.add_widget(self.actions_bar)
-        self.hand = BoxLayout(orientation="horizontal", size_hint=(1, 0.25), spacing=10, padding=[20, 0])
+        self.log_scroll = ScrollView(
+            do_scroll_x=False, scroll_y=0, bar_width=dp(4)
+        )
+        self.log_scroll.add_widget(self.log_box)
+        root.add_widget(self.log_scroll)
+
+        self.actions_bar = BoxLayout(
+            size_hint_y=None, height=0, spacing=dp(6)
+        )
+        root.add_widget(self.actions_bar)
+
+        self.hand = BoxLayout(size_hint_y=None, height=0)
         root.add_widget(self.hand)
+
+        def resize_status(*_):
+            available = root.height - self.actions_bar.height - self.hand.height
+            self.status_scroll.height = min(
+                self.status_box.minimum_height,
+                root.height * 0.30,
+                max(0, available - dp(112)),
+            )
+
+        def resize_actions(*_):
+            widgets = self.actions_bar.children
+            if not widgets:
+                self.actions_bar.height = 0
+            elif isinstance(widgets[0], GridLayout):
+                self.actions_bar.height = widgets[0].minimum_height
+            else:
+                self.actions_bar.height = dp(48)
+
+        def collapse_empty_hand(*_):
+            if not self.hand.children:
+                self.hand.height = 0
+
+        root.bind(height=resize_status)
+        self.status_box.bind(minimum_height=resize_status)
+        self.actions_bar.bind(children=resize_actions, height=resize_status)
+        self.hand.bind(children=collapse_empty_hand, height=resize_status)
+
         self.add_widget(root)
 
     def _update_bg(self, *args):
@@ -483,13 +571,70 @@ class GameScreen(Screen):
 
     def _refresh_status(self):
         self.status_box.clear_widgets()
-        if not self.game: return
+        if not self.game:
+            return
+
+        active_row = None
         for p in self.game.players:
-            marker = "> " if p.id == self.game.current else "   "
-            if not p.alive: text = f"[X] {p.name}: выбыл"
-            elif p.id == self._active_viewer: text = f"{marker}{p.name}: {p.coins} | {', '.join(p.influence)}"
-            else: text = f"{marker}{p.name}: {p.coins} монет | {len(p.influence)} карт"
-            self.status_box.add_widget(Label(text=text, size_hint_y=None, height=26))
+            active = p.alive and p.id == self.game.current
+            row = BoxLayout(
+                size_hint_y=None, height=dp(30), padding=(dp(8), 0), spacing=dp(4)
+            )
+
+            if active:
+                with row.canvas.before:
+                    Color(0.24, 0.21, 0.13, 1)
+                    background = RoundedRectangle(
+                        pos=row.pos, size=row.size, radius=[dp(6)]
+                    )
+
+                def update_background(widget, value, rect=background):
+                    rect.pos = widget.pos
+                    rect.size = widget.size
+
+                row.bind(pos=update_background, size=update_background)
+                active_row = row
+
+            name = Label(
+                text=f"> {p.name}" if active else p.name,
+                font_size="14sp",
+                bold=active,
+                color=(1, 0.85, 0.45, 1) if active else (0.9, 0.9, 0.94, 1),
+                halign="left",
+                valign="middle",
+                shorten=True,
+                shorten_from="right",
+            )
+            name.bind(size=lambda widget, size: setattr(widget, "text_size", size))
+            row.add_widget(name)
+
+            if p.alive:
+                count = len(p.influence)
+                card_word = plural_ru(count, "карта", "карты", "карт")
+                row.add_widget(Label(
+                    text=f"{p.coins} мон.", size_hint_x=None,
+                    width=dp(58), font_size="13sp",
+                ))
+                row.add_widget(Label(
+                    text=f"{count} {card_word}", size_hint_x=None,
+                    width=dp(58), font_size="13sp",
+                ))
+            else:
+                row.add_widget(Label(
+                    text="Выбыл", size_hint_x=None, width=dp(72),
+                    font_size="13sp", color=(0.65, 0.65, 0.7, 1),
+                ))
+
+            self.status_box.add_widget(row)
+
+        if active_row is not None:
+            def reveal_active(dt):
+                if active_row.parent is self.status_box:
+                    self.status_scroll.scroll_to(
+                        active_row, padding=dp(2), animate=False
+                    )
+
+            Clock.schedule_once(reveal_active, 0)
 
     def _tick(self):
         self._flush_log()
@@ -568,7 +713,12 @@ class GameScreen(Screen):
         if kind == "choose_lose":
             p = data
             if p.is_human:
-                self._show_interactive_cards(p)
+                if not self.is_network:
+                    self._show_pass_screen(p, lambda: self._show_interactive_cards(p))
+                elif self.is_host and p.id != 0:
+                    self.host.broadcast({"type": "choose_lose"})
+                else:
+                    self._show_interactive_cards(p)
                 return _PENDING
             res = []; self.bots[p.id].choose_lose(p.influence, lambda c: res.append(c)); return res[0] if res else p.influence[0]
         
@@ -612,7 +762,7 @@ class GameScreen(Screen):
                 else: 
                     self._show_exchange_cards(actor, pool, count)
                 return _PENDING
-            res = []; self.bots[actor.id].choose_exchange(pool, lambda k: res.append(k)); return res[0] if res else pool[:2]
+            res = []; self.bots[actor.id].choose_exchange(pool, lambda k: res.append(k), count=count); return res[0] if res else pool[:count]
 
     def _dispatch_popup(self, kind, p, val, actor, target):
         if kind == "challenge_action":
@@ -632,7 +782,10 @@ class GameScreen(Screen):
         Clock.schedule_once(lambda dt: self._tick(), 0.2)
 
     def _show_pass_screen(self, player, on_ready):
+        self._active_viewer = None
         self.hand.clear_widgets()
+        self.actions_bar.clear_widgets()
+        self._refresh_status()
         self.hand.add_widget(Label(text="...", size_hint_x=1))
         content = BoxLayout(orientation="vertical", spacing=15, padding=20)
         content.add_widget(Label(text=f"Передайте устройство:\n{player.name}", font_size=28))
@@ -681,166 +834,269 @@ class GameScreen(Screen):
         b = Button(text="В меню"); b.bind(on_press=lambda x: (popup.dismiss(), setattr(self.manager, "current", "menu"))); content.add_widget(b)
         popup.open()
 
+    def _layout_cards(self, cards, exchange=False):
+        self.hand.clear_widgets()
+        if not cards:
+            return
+
+        frame = AnchorLayout(anchor_x="center", anchor_y="center")
+        grid = GridLayout(
+            cols=2,
+            size_hint=(None, None),
+            spacing=dp(6),
+            col_force_default=True,
+            row_force_default=True,
+        )
+        for card in cards:
+            grid.add_widget(card)
+
+        frame.add_widget(grid)
+        self.hand.add_widget(frame)
+
+        def resize(*_):
+            gap = dp(6)
+            wide = frame.width >= 4 * dp(90) + 3 * gap
+            cols = min(len(cards), 4 if exchange and wide else 2)
+            rows = (len(cards) + cols - 1) // cols
+            card_width = min(
+                dp(90), max(dp(1), (frame.width - gap * (cols - 1)) / cols)
+            )
+            card_height = dp(88) if rows > 1 else dp(108)
+
+            grid.cols = cols
+            grid.col_default_width = card_width
+            grid.row_default_height = card_height
+            grid.size = (
+                cols * card_width + (cols - 1) * gap,
+                rows * card_height + (rows - 1) * gap,
+            )
+            self.hand.height = grid.height
+
+            for card in cards:
+                card.size = (card_width, card_height)
+                card.text_size = (max(dp(1), card_width - dp(8)), None)
+                card.font_size = "12sp"
+
+        frame.bind(width=resize)
+        resize()
+
     def _show_actions(self, p):
         self.actions_bar.clear_widgets()
-        self.actions_bar.spacing = dp(4) 
-        self.actions_bar.padding = [dp(5), dp(5)]
-        
+
         colors = {
-            "income": (0.25, 0.25, 0.25, 1),
-            "foreign_aid": (0.8, 0.6, 0.2, 1),
-            "tax": (0.8, 0.6, 0.2, 1),
-            "steal": (0.2, 0.4, 0.8, 1),
-            "assassinate": (0.6, 0.2, 0.2, 1),
-            "exchange": (0.2, 0.6, 0.4, 1),
-            "coup": (0.5, 0.1, 0.1, 1),
+            "income": (0.25, 0.25, 0.29, 1),
+            "foreign_aid": (0.45, 0.34, 0.14, 1),
+            "tax": (0.45, 0.34, 0.14, 1),
+            "steal": (0.19, 0.34, 0.58, 1),
+            "assassinate": (0.54, 0.20, 0.24, 1),
+            "exchange": (0.16, 0.42, 0.29, 1),
+            "coup": (0.49, 0.14, 0.18, 1),
         }
-        
         actions = [
-            ("Доход", "income"), ("Помощь", "foreign_aid"), ("Налог", "tax"), 
-            ("Кража", "steal"), ("Убийство", "assassinate"), 
-            ("Обмен", "exchange"), ("Переворот", "coup")
+            ("Доход", "income"),
+            ("Помощь", "foreign_aid"),
+            ("Налог", "tax"),
+            ("Кража", "steal"),
+            ("Убийство · 3", "assassinate"),
+            ("Обмен", "exchange"),
+            ("Переворот · 7", "coup"),
         ]
 
-        for label, act in actions:
-            wrapper = BoxLayout(padding=[dp(2), dp(5)])
-            b = Button(text=label, background_normal='', background_down='',
-                       background_color=colors.get(act, (0.5, 0.5, 0.5, 1)),
-                       font_size=dp(12), bold=True)
-            
-            if act == "coup" and p.coins < 7: b.disabled = True
-            if act == "assassinate" and p.coins < 3: b.disabled = True
-            if b.disabled:
-                b.background_color = (0.15, 0.15, 0.15, 1)
-                b.color = (0.4, 0.4, 0.4, 1)
+        grid = GridLayout(
+            cols=3, spacing=dp(6),
+            row_force_default=True, row_default_height=dp(48),
+        )
 
-            # Явная передача act через a=act
-            b.bind(on_press=lambda x, a=act: self._on_action(a))
-            wrapper.add_widget(b)
-            self.actions_bar.add_widget(wrapper)
-        
-        self.hand.clear_widgets()
-        self.hand.add_widget(Label(size_hint_x=0.2))
-        
-        for i, c in enumerate(p.influence):
-            card = CardWidget(text=c)
-            card.opacity = 0
-            self.hand.add_widget(card)
-            delay = 0.2 + (i * 0.3)
-            Clock.schedule_once(lambda dt, crd=card: Animation(opacity=1, duration=1.0, t='in_out_quad').start(crd), delay)
-            
-        self.hand.add_widget(Label(size_hint_x=0.2))
+        for label, act in actions:
+            b = Button(
+                text=label,
+                background_normal='',
+                background_down='',
+                background_disabled_normal='',
+                background_color=colors[act],
+                font_size="13sp",
+                bold=True,
+                halign="center",
+                valign="middle",
+            )
+            b.bind(size=lambda widget, size: setattr(
+                widget, "text_size", (max(dp(1), size[0] - dp(6)), size[1])
+            ))
+
+            if act == "coup" and p.coins < 7:
+                b.disabled = True
+            if act == "assassinate" and p.coins < 3:
+                b.disabled = True
+            if b.disabled:
+                b.background_color = (0.15, 0.15, 0.17, 1)
+                b.disabled_color = (0.63, 0.63, 0.67, 1)
+
+            b.bind(on_release=lambda button, a=act: self._on_action(a, button))
+            grid.add_widget(b)
+
+        self.actions_bar.add_widget(grid)
+        grid.bind(minimum_height=lambda widget, height: setattr(
+            self.actions_bar, "height", height
+        ) if widget.parent is self.actions_bar else None)
+
+        cards = [CardWidget(text=c) for c in p.influence]
+        self._layout_cards(cards)
+        for i, card in enumerate(cards):
+            Clock.schedule_once(
+                lambda dt, crd=card: Animation(
+                    opacity=1, duration=0.25, t='out_quad'
+                ).start(crd),
+                i * 0.08,
+            )
 
     def _show_interactive_cards(self, p):
         self.actions_bar.clear_widgets()
-        self.actions_bar.add_widget(Label(text="Выберите карту для сброса:", font_size=dp(16), bold=True, color=(1, 0.8, 0.2, 1)))
-        
-        self.hand.clear_widgets()
-        self.hand.add_widget(Label(size_hint_x=0.2))
-        for c in p.influence:
-            card = CardWidget(text=c, is_clickable=True, on_click=self._on_card_click)
-            self.hand.add_widget(card)
-        self.hand.add_widget(Label(size_hint_x=0.2))
+        self.actions_bar.add_widget(Label(
+            text="Выберите карту для сброса",
+            font_size="16sp", bold=True, color=(1, 0.8, 0.2, 1),
+        ))
+        cards = [
+            CardWidget(text=c, is_clickable=True, on_click=self._on_card_click)
+            for c in p.influence
+        ]
+        self._layout_cards(cards)
 
     def _show_exchange_cards(self, actor, pool, count=2):
         self._exchange_pool = pool
         self._exchange_selected = []
-        self._exchange_cards = []
-        self._exchange_count = count # Сколько нужно оставить
-        
-        self.actions_bar.clear_widgets()
+        self._exchange_count = count
+        self._exchange_cards = [
+            CardWidget(text=c, is_clickable=True, on_click=self._on_exchange_card_click)
+            for c in pool
+        ]
+
         self._update_exchange_actions()
-        
-        self.hand.clear_widgets()
-        self.hand.add_widget(Label(size_hint_x=0.1))
-        
-        for c in pool:
-            card = CardWidget(text=c, is_clickable=True, on_click=self._on_exchange_card_click)
-            card.opacity = 0
-            self.hand.add_widget(card)
-            self._exchange_cards.append(card)
-            Clock.schedule_once(lambda dt, crd=card: Animation(opacity=1, duration=0.5).start(crd), 0.1)
-            
-        self.hand.add_widget(Label(size_hint_x=0.1))
+        self._layout_cards(self._exchange_cards, exchange=True)
 
     def _update_exchange_actions(self):
         self.actions_bar.clear_widgets()
-        
-        left = self._exchange_count - len(self._exchange_selected)
-        lbl_text = f"Выбрано: {len(self._exchange_selected)} из {self._exchange_count}"
-        self.actions_bar.add_widget(Label(text=lbl_text, font_size=dp(14), color=(1, 0.8, 0.2, 1)))
-        
+        self.actions_bar.add_widget(Label(
+            text=f"Выбрано: {len(self._exchange_selected)} из {self._exchange_count}",
+            font_size="14sp",
+            color=(1, 0.8, 0.2, 1),
+        ))
+
         def confirm_and_animate(instance):
+            answer = [card.card_name for card in self._exchange_selected]
             self.actions_bar.clear_widgets()
+
             for card in self._exchange_cards:
-                c_name = card.text.split('\n')[0].replace('[b]', '').replace('[/b]', '')
-                if c_name in self._exchange_selected:
+                card.is_clickable = False
+                if card.is_selected:
                     Animation(opacity=0, duration=0.3).start(card)
                 else:
-                    anim = Animation(opacity=0, pos=(card.pos[0], card.pos[1] - dp(100)), duration=0.4, t='in_quad')
-                    anim.start(card)
-            Clock.schedule_once(lambda dt: self._submit_answer(self._exchange_selected[:]), 0.5)
+                    Animation(
+                        opacity=0,
+                        y=card.y - dp(48),
+                        duration=0.35,
+                        t='in_quad',
+                    ).start(card)
 
-        btn = Button(text="Подтвердить", background_normal='', background_color=(0.2, 0.6, 0.2, 1), size_hint_x=0.3)
+            def submit(dt):
+                self.hand.clear_widgets()
+                self._submit_answer(answer)
+
+            Clock.schedule_once(submit, 0.4)
+
+        btn = Button(
+            text="Подтвердить",
+            font_size="14sp",
+            background_normal='',
+            background_color=(0.2, 0.45, 0.25, 1),
+        )
         btn.disabled = len(self._exchange_selected) != self._exchange_count
-        btn.bind(on_press=confirm_and_animate)
+        btn.bind(on_release=confirm_and_animate)
         self.actions_bar.add_widget(btn)
 
     def _on_exchange_card_click(self, card_name, card_widget=None):
-        if card_widget is None: return
-        play_sound("click")
-        
-        if card_name in self._exchange_selected:
-            self._exchange_selected.remove(card_name)
+        if card_widget is None:
+            return
+
+        if card_widget in self._exchange_selected:
+            self._exchange_selected.remove(card_widget)
             card_widget.set_selected(False)
         else:
             if len(self._exchange_selected) >= self._exchange_count:
                 return
-            self._exchange_selected.append(card_name)
+            self._exchange_selected.append(card_widget)
             card_widget.set_selected(True)
-            
+
+        play_sound("click")
         self._update_exchange_actions()
 
     def _on_card_click(self, card_name, card_widget=None):
         self.actions_bar.clear_widgets()
+        self.hand.clear_widgets()
         self._submit_answer(card_name)
 
-    def _on_action(self, action):
-        play_sound("click")  # Звук
-        
-        # Ищем нажатую кнопку и запускаем анимацию "сжатия"
-        for wrapper in self.actions_bar.children:
-            if wrapper.children and hasattr(wrapper.children[0], 'text'):
-                btn = wrapper.children[0]
-                # Если текст кнопки совпадает с выбранным действием (учитывая русский язык)
-                if btn.text == ACTION_NAMES.get(action, action) or btn.text == action:
-                    anim = Animation(size=(btn.size[0]*0.9, btn.size[1]*0.9), duration=0.05) + \
-                           Animation(size=(btn.size[0], btn.size[1]), duration=0.1)
-                    anim.start(btn)
-                    break
+    def _on_action(self, action, button):
+        play_sound("click")
+        grid = button.parent
+        grid.disabled = True
+        Animation(opacity=0.65, duration=0.05).start(button)
 
-        p = self.game.players[self.game.current]
-        if action in ("steal", "assassinate", "coup"):
-            targets = [op for op in self.game.players if op.alive and op.id != p.id]
-            if not targets: return
-            
-            # Небольшая задержка, чтобы анимация началась до открытия окна
-            def show_popup(dt):
-                content = BoxLayout(orientation="vertical", spacing=5, padding=5)
-                popup = Popup(title="Цель", content=content, size_hint=(0.8, 0.6), auto_dismiss=False)
+        def dispatch(dt):
+            if grid.parent is not self.actions_bar:
+                return
+
+            if action in ("steal", "assassinate", "coup"):
+                p = self.game.players[self.game.current]
+                targets = [
+                    op for op in self.game.players if op.alive and op.id != p.id
+                ]
+                if not targets:
+                    button.opacity = 1
+                    grid.disabled = False
+                    return
+
+                content = BoxLayout(
+                    orientation="vertical", spacing=dp(6), padding=dp(8)
+                )
+                popup = Popup(
+                    title="Выберите цель",
+                    content=content,
+                    size_hint=(0.9, None),
+                    height=min(dp(400), dp(100) + dp(48) * (len(targets) + 1)),
+                    auto_dismiss=False,
+                )
+
+                def choose_target(instance, target):
+                    popup.dismiss()
+                    self._choose_target(action, target)
+
+                def cancel(instance):
+                    popup.dismiss()
+                    button.opacity = 1
+                    grid.disabled = False
+
                 for t in targets:
-                    b = Button(text=f"{t.name} ({t.coins}м, {len(t.influence)}к)")
-                    b.bind(on_press=lambda x, t=t: (popup.dismiss(), self._choose_target(action, t)))
+                    b = Button(text=f"{t.name} · {t.coins} мон.", font_size="15sp")
+                    b.bind(on_release=lambda instance, target=t: choose_target(
+                        instance, target
+                    ))
                     content.add_widget(b)
+
+                back = Button(text="Отмена", font_size="15sp")
+                back.bind(on_release=cancel)
+                content.add_widget(back)
                 popup.open()
-            Clock.schedule_once(show_popup, 0.1)
-        else:
+                return
+
             self.actions_bar.clear_widgets()
-            if self.is_network and not self.is_host: self._send_action(action)
+            if self.is_network and not self.is_host:
+                self._send_action(action)
             else:
                 self.engine.submit((action, None))
-                if self.is_network and self.is_host: self.network_game.broadcast_state()
+                if self.is_network and self.is_host:
+                    self.network_game.broadcast_state()
                 Clock.schedule_once(lambda dt: self._tick(), 0.2)
+
+        Clock.schedule_once(dispatch, 0.08)
 
     def _choose_target(self, action, target):
         self.actions_bar.clear_widgets()
@@ -851,10 +1107,56 @@ class GameScreen(Screen):
             Clock.schedule_once(lambda dt: self._tick(), 0.2)
 
     def _flush_log(self):
-        if not self.game: return
-        for line in self.game.log[self._log_seen:]:
-            self.log_box.add_widget(Label(text=line, size_hint_y=None, height=26))
+        if not self.game:
+            return
+
+        if self._log_seen > len(self.game.log):
+            self.log_box.clear_widgets()
+            self._log_seen = 0
+
+        lines = self.game.log[self._log_seen:]
+        if not lines:
+            return
+
+        follow = (
+            self.log_scroll.scroll_y <= 0.02
+            or self.log_box.height <= self.log_scroll.height
+        )
+
+        def wrap_entry(widget, width):
+            widget.text_size = (max(dp(1), width), None)
+
+        def resize_entry(widget, size):
+            widget.height = max(dp(24), size[1] + dp(4))
+
+        for line in lines:
+            entry = Label(
+                text=line,
+                size_hint_y=None,
+                height=dp(24),
+                font_size="14sp",
+                halign="left",
+                valign="middle",
+                color=(0.9, 0.9, 0.94, 1),
+            )
+            entry.bind(width=wrap_entry, texture_size=resize_entry)
+            wrap_entry(entry, entry.width)
+            self.log_box.add_widget(entry)
+
         self._log_seen = len(self.game.log)
+        if follow:
+            self.log_scroll.scroll_y = 0
+            
+    def on_leave(self, *args):
+        # Очищаем сетевые ресурсы при смене экрана
+        if self.is_network:
+            if self.is_host and self.host:
+                self.host.stop()
+                self.host = None
+            elif self.client:
+                self.client.stop()
+                self.client = None
+            self.is_network = False
 
 class CoupApp(App):
     def build(self):
