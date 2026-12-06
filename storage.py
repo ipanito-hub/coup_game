@@ -1,4 +1,4 @@
-# storage.py — профили, автосохранение, статистика.
+# storage.py — профили, автосохранение, статистика, настройки.
 import json
 import os
 import sys
@@ -38,7 +38,53 @@ class Storage:
         self.base.mkdir(parents=True, exist_ok=True)
         self.profiles_path = self.base / "profiles.json"
         self.save_path = self.base / "savegame.json"
+        self.settings_path = self.base / "settings.json"
         self.profiles = self._load_profiles()
+
+    # ---------- настройки игрока и сети ----------
+    def get_settings(self):
+        """Возвращает словарь настроек (имя игрока, последний IP и т.д.)."""
+        if not self.settings_path.exists():
+            return {"player_name": "Игрок 1", "last_ip": ""}
+        try:
+            with open(self.settings_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if not isinstance(data, dict):
+                    return {"player_name": "Игрок 1", "last_ip": ""}
+                return data
+        except (json.JSONDecodeError, OSError):
+            return {"player_name": "Игрок 1", "last_ip": ""}
+
+    def save_settings(self, settings):
+        """Атомарно сохраняет настройки в JSON."""
+        tmp = self.settings_path.with_suffix(".tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(settings, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.settings_path)
+        except OSError as e:
+            print(f"[Storage] Ошибка записи настроек: {e}")
+
+    def get_player_name(self):
+        return self.get_settings().get("player_name", "Игрок 1")
+
+    def set_player_name(self, name):
+        cleaned = name.strip() or "Игрок 1"
+        s = self.get_settings()
+        s["player_name"] = cleaned
+        self.save_settings(s)
+        # Автоматически регистрируем профиль в статистике, если его ещё нет
+        if cleaned not in self.profiles:
+            self.create_profile(cleaned)
+
+    def get_last_ip(self):
+        return self.get_settings().get("last_ip", "")
+
+    def set_last_ip(self, ip):
+        cleaned = ip.strip()
+        s = self.get_settings()
+        s["last_ip"] = cleaned
+        self.save_settings(s)
 
     # ---------- профили ----------
     def _load_profiles(self):
