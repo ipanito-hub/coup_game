@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 
 from kivy.app import App
 from kivy.uix.screenmanager import ScreenManager, Screen
@@ -29,6 +30,10 @@ from network import NetworkHost, NetworkClient, NetworkGame
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _PENDING = object()
+
+# Адаптация экрана под мобильную клавиатуру
+Window.keyboard_anim_args = {'d': 0.2, 't': 'in_out_quart'}
+Window.softinput_mode = "below_target"
 
 
 def play_sound(sound_type="click"):
@@ -80,12 +85,12 @@ class CardWidget(ButtonBehavior, Label):
             "Губернатор": (0.8, 0.6, 0.2, 1),
             "Убийца": (0.6, 0.2, 0.2, 1),
             "Княжна": (0.6, 0.3, 0.7, 1),
-            "Полицейский": (0.2, 0.4, 0.8, 1),
+            "Городовой": (0.2, 0.4, 0.8, 1),
             "Следователь": (0.2, 0.6, 0.4, 1),
         }
         labels = {
             "Губернатор": "[ ГОС ]", "Убийца": "[ УБИ ]", "Княжна": "[ КНЯ ]",
-            "Полицейский": "[ ПОЛ ]", "Следователь": "[ СЛЕ ]",
+            "Городовой": "[ ГОР ]", "Следователь": "[ СЛЕ ]",
         }
 
         self.bg_color = colors.get(text, (0.3, 0.3, 0.3, 1))
@@ -136,29 +141,53 @@ class MenuScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.storage = Storage()
-        layout = BoxLayout(orientation="vertical", padding=40, spacing=10)
-        layout.add_widget(Label(text="ПЕРЕВОРОТ", font_size=48))
+        layout = BoxLayout(orientation="vertical", padding=dp(25), spacing=dp(8))
+        layout.add_widget(Label(text="ПЕРЕВОРОТ", font_size="36sp", size_hint=(1, 0.2)))
+
+        profile_box = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint=(1, 0.1))
+        profile_box.add_widget(Label(text="Профиль:", size_hint=(0.3, 1), font_size="16sp", halign="right"))
+        self.name_input = make_input(text=self.storage.get_player_name())
+        # Сохраняем имя сразу при любом изменении текста в поле
+        self.name_input.bind(text=lambda inst, val: self.storage.set_player_name(val) if val.strip() else None)
+        profile_box.add_widget(self.name_input)
+        layout.add_widget(profile_box)
+
         for text, cb in [
             ("Новая игра", self._go_setup),
             ("Продолжить", self._continue),
-            ("Сетевая игра", lambda b: setattr(self.manager, "current", "network_menu")),
+            ("Сетевая игра", self._go_network),
             ("Статистика", lambda b: setattr(self.manager, "current", "stats")),
             ("Правила", lambda b: setattr(self.manager, "current", "rules")),
             ("Выход", lambda b: App.get_running_app().stop())
         ]:
-            btn = Button(text=text, size_hint=(1, 0.15))
+            btn = Button(text=text, size_hint=(1, 0.11), font_size="16sp")
             btn.bind(on_press=cb)
             layout.add_widget(btn)
+
         self.add_widget(layout)
 
+    def on_pre_enter(self, *args):
+        self.name_input.text = self.storage.get_player_name()
+
+    def _save_name(self):
+        val = self.name_input.text.strip()
+        if val:
+            self.storage.set_player_name(val)
+
     def _go_setup(self, *_):
+        self._save_name()
         self.manager.current = "setup"
 
     def _continue(self, *_):
+        self._save_name()
         data = self.storage.load_game()
         if data:
             self.manager.get_screen("game").resume(data)
             self.manager.current = "game"
+
+    def _go_network(self, *_):
+        self._save_name()
+        self.manager.current = "network_menu"
 
 
 class NetworkMenuScreen(Screen):
@@ -167,7 +196,7 @@ class NetworkMenuScreen(Screen):
         layout = BoxLayout(orientation="vertical", padding=40, spacing=20)
         layout.add_widget(Label(text="Сетевая игра", font_size=32))
         for text, cb in [
-            ("Создать игру (Хост)", lambda b: setattr(self.manager, "current", "host")),
+            ("Создать лобби (Хост)", lambda b: setattr(self.manager, "current", "host")),
             ("Подключиться (Клиент)", lambda b: setattr(self.manager, "current", "client")),
             ("Назад", lambda b: setattr(self.manager, "current", "menu"))
         ]:
@@ -180,119 +209,242 @@ class NetworkMenuScreen(Screen):
 class HostScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
+        self.storage = Storage()
         self.host = None
-        self.game_started = False
-        layout = BoxLayout(orientation="vertical", padding=40, spacing=15)
-        layout.add_widget(Label(text="Хост игры", font_size=32, size_hint=(1, 0.1)))
-        layout.add_widget(Label(text="Ваше имя:", size_hint=(1, 0.05)))
-        self.name_input = make_input(text="Хост")
-        layout.add_widget(self.name_input)
-        self.ip_label = Label(text="Получаю IP...", font_size=20, size_hint=(1, 0.2))
+        layout = BoxLayout(orientation="vertical", padding=20, spacing=10)
+        layout.add_widget(Label(text="Лобби хоста", font_size=28, size_hint=(1, 0.08)))
+
+        top_box = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
+        top_box.add_widget(Label(text="Ваше имя:", size_hint=(0.35, 1)))
+        self.name_input = make_input(text=self.storage.get_player_name())
+        top_box.add_widget(self.name_input)
+        layout.add_widget(top_box)
+
+        self.ip_label = Label(text="IP: ...", font_size=16, size_hint=(1, 0.08))
         layout.add_widget(self.ip_label)
-        self.status = Label(text="Ожидание клиента...", font_size=16, size_hint=(1, 0.1))
-        layout.add_widget(self.status)
-        btn = Button(text="Отмена", size_hint=(1, 0.15))
-        btn.bind(on_press=self._cancel)
-        layout.add_widget(btn)
+
+        layout.add_widget(Label(text="Игроки в лобби (2–6):", font_size=18, size_hint=(1, 0.06)))
+        self.players_box = BoxLayout(orientation="vertical", spacing=5, size_hint_y=None)
+        self.players_box.bind(minimum_height=self.players_box.setter("height"))
+        scroll = ScrollView(size_hint=(1, 0.4))
+        scroll.add_widget(self.players_box)
+        layout.add_widget(scroll)
+
+        bot_ctrl = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
+        btn_add_bot = Button(text="+ Бот")
+        btn_add_bot.bind(on_press=self._add_bot)
+        btn_rem_bot = Button(text="− Бот")
+        btn_rem_bot.bind(on_press=self._rem_bot)
+        bot_ctrl.add_widget(btn_add_bot)
+        bot_ctrl.add_widget(btn_rem_bot)
+        layout.add_widget(bot_ctrl)
+
+        self.start_btn = Button(text="Начать игру", size_hint=(1, 0.1), background_color=(0.2, 0.6, 0.2, 1))
+        self.start_btn.bind(on_press=self._start_game)
+        layout.add_widget(self.start_btn)
+
+        cancel_btn = Button(text="Отмена", size_hint=(1, 0.08))
+        cancel_btn.bind(on_press=self._cancel)
+        layout.add_widget(cancel_btn)
+
         self.add_widget(layout)
 
     def on_pre_enter(self, *_):
+        self.name_input.text = self.storage.get_player_name()
         self.host = NetworkHost(port=37555)
-        self.ip_label.text = f"Ваш IP: {NetworkHost.get_local_ip()}\nПорт: 37555"
-        self.game_started = False
-        self.host.client_names.clear()
-        Clock.schedule_interval(self._check_clients, 1)
+        self.host.on_lobby_change = lambda: Clock.schedule_once(lambda dt: self._update_lobby_ui(), 0)
+        self.ip_label.text = f"Ваш IP: {NetworkHost.get_local_ip()} | Порт: 37555"
+        self._update_lobby_ui()
 
-    def _check_clients(self, dt):
-        if not self.game_started and self.host and len(self.host.clients) >= 1:
-            self.game_started = True
-            Clock.unschedule(self._check_clients)
-            h_name = self.name_input.text.strip() or "Хост"
-            c_name = self.host.client_names[0] if self.host.client_names else "Клиент"
-            players = [Player(0, h_name, True), Player(1, c_name, True)]
-            gs = self.manager.get_screen("game")
-            gs.is_network = True
-            gs.is_host = True
-            gs.host = self.host
-            gs.network_game = NetworkGame(self.host, is_host=True)
-            self.host.on_action = gs.handle_network_action
-            self.host.on_answer = gs.handle_network_answer
-            self.host.on_hello = gs.handle_hello
-            self.host.on_disconnect = lambda: Clock.schedule_once(
-                lambda dt: gs.handle_network_disconnect("Клиент отключился"), 0
-            )
-            gs.start(players)
-            gs.network_game.game = gs.game
-            self.manager.current = "game"
-            Clock.schedule_once(lambda dt: gs.network_game.broadcast_state(), 1)
-        return True
+    def _update_lobby_ui(self):
+        if not self.host:
+            return
+        self.players_box.clear_widgets()
+        h_name = self.name_input.text.strip() or "Хост"
+        self.players_box.add_widget(Label(text=f"[Хост] {h_name}", size_hint_y=None, height=dp(28)))
+
+        for client in self.host.clients:
+            self.players_box.add_widget(Label(text=f"[Игрок] {client['name']}", size_hint_y=None, height=dp(28)))
+
+        for i in range(self.host.bots_count):
+            self.players_box.add_widget(Label(text=f"[Бот] Бот {i+1}", size_hint_y=None, height=dp(28)))
+
+        total = 1 + len(self.host.clients) + self.host.bots_count
+        self.start_btn.disabled = not (2 <= total <= 6)
+        self.host.broadcast_lobby(h_name)
+
+    def _add_bot(self, *_):
+        if self.host and (1 + len(self.host.clients) + self.host.bots_count) < 6:
+            self.host.bots_count += 1
+            self._update_lobby_ui()
+
+    def _rem_bot(self, *_):
+        if self.host and self.host.bots_count > 0:
+            self.host.bots_count -= 1
+            self._update_lobby_ui()
+
+    def _start_game(self, *_):
+        if not self.host:
+            return
+        h_name = self.name_input.text.strip() or "Хост"
+        self.storage.set_player_name(h_name)
+
+        players = [Player(0, h_name, True)]
+        cur_id = 1
+
+        for c in self.host.clients:
+            c["id"] = cur_id
+            players.append(Player(cur_id, c["name"], True))
+            cur_id += 1
+
+        for b in range(self.host.bots_count):
+            players.append(Player(cur_id, f"Бот {b+1}", False))
+            cur_id += 1
+
+        gs = self.manager.get_screen("game")
+        gs.is_network = True
+        gs.is_host = True
+        gs.my_player_id = 0
+        gs.host = self.host
+        gs.network_game = NetworkGame(self.host, is_host=True)
+
+        self.host.on_action = gs.handle_network_action
+        self.host.on_answer = gs.handle_network_answer
+        self.host.on_disconnect = lambda: Clock.schedule_once(
+            lambda dt: gs.handle_network_disconnect("Один из игроков покинул партию"), 0
+        )
+
+        gs.start(players)
+        gs.network_game.game = gs.game
+
+        for c in self.host.clients:
+            payload = {
+                "type": "start_game",
+                "your_id": c["id"],
+                "data": game_to_dict(gs.game)
+            }
+            try:
+                c["conn"].sendall((json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8'))
+            except OSError:
+                pass
+
+        self.manager.current = "game"
+        Clock.schedule_once(lambda dt: gs.network_game.broadcast_state(), 0.5)
 
     def _cancel(self, *_):
         if self.host:
             self.host.stop()
             self.host = None
-        Clock.unschedule(self._check_clients)
         self.manager.current = "network_menu"
 
 
 class ClientScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
+        self.storage = Storage()
         self.client = None
-        layout = BoxLayout(orientation="vertical", padding=40, spacing=15)
-        layout.add_widget(Label(text="Подключение к игре", font_size=32, size_hint=(1, 0.1)))
-        layout.add_widget(Label(text="Ваше имя:", size_hint=(1, 0.05)))
-        self.name_input = make_input(text="Клиент")
-        layout.add_widget(self.name_input)
-        layout.add_widget(Label(text="IP хоста:", size_hint=(1, 0.05)))
-        self.ip_input = make_input(hint="192.168.1.X")
-        layout.add_widget(self.ip_input)
-        btn = Button(text="Подключиться", size_hint=(1, 0.15))
-        btn.bind(on_press=self._connect)
-        layout.add_widget(btn)
-        self.status = Label(text="", size_hint=(1, 0.1))
+        layout = BoxLayout(orientation="vertical", padding=20, spacing=10)
+        layout.add_widget(Label(text="Подключение к игре", font_size=28, size_hint=(1, 0.08)))
+
+        top_box = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
+        top_box.add_widget(Label(text="Ваше имя:", size_hint=(0.35, 1)))
+        self.name_input = make_input(text=self.storage.get_player_name())
+        top_box.add_widget(self.name_input)
+        layout.add_widget(top_box)
+
+        ip_box = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
+        ip_box.add_widget(Label(text="IP хоста:", size_hint=(0.35, 1)))
+        self.ip_input = make_input(text=self.storage.get_last_ip(), hint="192.168.1.X")
+        ip_box.add_widget(self.ip_input)
+        layout.add_widget(ip_box)
+
+        self.conn_btn = Button(text="Подключиться", size_hint=(1, 0.1))
+        self.conn_btn.bind(on_press=self._connect)
+        layout.add_widget(self.conn_btn)
+
+        self.status = Label(text="", size_hint=(1, 0.08))
         layout.add_widget(self.status)
-        back = Button(text="Назад", size_hint=(1, 0.15))
+
+        layout.add_widget(Label(text="Состав лобби:", font_size=18, size_hint=(1, 0.06)))
+        self.lobby_box = BoxLayout(orientation="vertical", spacing=5, size_hint_y=None)
+        self.lobby_box.bind(minimum_height=self.lobby_box.setter("height"))
+        scroll = ScrollView(size_hint=(1, 0.4))
+        scroll.add_widget(self.lobby_box)
+        layout.add_widget(scroll)
+
+        back = Button(text="Назад", size_hint=(1, 0.08))
         back.bind(on_press=self._cancel)
         layout.add_widget(back)
         self.add_widget(layout)
 
+    def on_pre_enter(self, *args):
+        self.name_input.text = self.storage.get_player_name()
+        last_ip = self.storage.get_last_ip()
+        if last_ip:
+            self.ip_input.text = last_ip
+
     def _connect(self, *_):
         ip = self.ip_input.text.strip() or "127.0.0.1"
         c_name = self.name_input.text.strip() or "Клиент"
-        try:
-            self.client = NetworkClient(
-                ip, 37555,
-                on_state=self._on_state,
-                on_event=self._on_event,
-                on_disconnect=self._on_disconnect
-            )
-            self.client.send({"type": "hello", "name": c_name})
-            gs = self.manager.get_screen("game")
-            gs.is_network = True
-            gs.is_host = False
-            gs.client = self.client
-            gs.network_game = NetworkGame(self.client, is_host=False)
-            self.manager.current = "game"
-        except Exception as e:
-            self.status.text = f"Ошибка: {e}"
 
-    def _on_disconnect(self):
-        Clock.schedule_once(
-            lambda dt: self.manager.get_screen("game").handle_network_disconnect("Сервер разорвал соединение"), 0
+        self.storage.set_player_name(c_name)
+        self.storage.set_last_ip(ip)
+
+        self.status.text = "Подключение..."
+        self.conn_btn.disabled = True
+
+        def on_error(err):
+            Clock.schedule_once(lambda dt: self._handle_conn_fail(err), 0)
+
+        def on_disconnect():
+            Clock.schedule_once(
+                lambda dt: self.manager.get_screen("game").handle_network_disconnect("Связь с хостом потеряна"), 0
+            )
+
+        self.client = NetworkClient(
+            host_ip=ip, port=37555,
+            on_state=self._on_state,
+            on_event=self._on_event,
+            on_disconnect=on_disconnect,
+            on_connect_error=on_error,
+            on_lobby=lambda players: Clock.schedule_once(lambda dt: self._update_lobby(players), 0)
         )
 
-    def _cancel(self, *_):
-        if self.client:
-            self.client.stop()
-            self.client = None
-        self.manager.current = "network_menu"
+        def send_hello(dt):
+            if self.client and self.client.running:
+                self.client.send({"type": "hello", "name": c_name})
+                self.status.text = "Подключено! Ожидание старта хостом..."
+            elif self.client and not self.client.running:
+                pass
+            else:
+                Clock.schedule_once(send_hello, 0.2)
+
+        Clock.schedule_once(send_hello, 0.2)
+
+    def _handle_conn_fail(self, err):
+        self.status.text = "Ошибка подключения.\nПроверьте IP и сеть."
+        self.conn_btn.disabled = False
+
+    def _update_lobby(self, players):
+        self.lobby_box.clear_widgets()
+        for p in players:
+            role_tag = "[Хост]" if p.get("is_host") else ("[Бот]" if p.get("is_bot") else "[Игрок]")
+            self.lobby_box.add_widget(Label(text=f"{role_tag} {p.get('name')}", size_hint_y=None, height=dp(28)))
 
     def _on_state(self, data):
         Clock.schedule_once(lambda dt: self.manager.get_screen("game").load_network_state(data), 0)
 
     def _on_event(self, msg):
         Clock.schedule_once(lambda dt: self.manager.get_screen("game").handle_network_event(msg), 0)
+
+    def _cancel(self, *_):
+        if self.client:
+            self.client.stop()
+            self.client = None
+        self.conn_btn.disabled = False
+        self.status.text = ""
+        self.lobby_box.clear_widgets()
+        self.manager.current = "network_menu"
 
 
 class StatsScreen(Screen):
@@ -327,20 +479,22 @@ class RulesScreen(Screen):
         layout.add_widget(Label(text="Правила игры", font_size=28, size_hint=(1, 0.08)))
         text = (
             "[b][color=ffcc00]Цель[/color][/b]\nОстаться последним с влиянием.\n\n"
-            "[b][color=ffcc00]Ход[/color][/b]\n"
+            "[b][color=ffcc00]Действия в ход[/color][/b]\n"
             "[color=66ccff]Доход:[/color] +1 монета\n"
             "[color=66ccff]Помощь:[/color] +2 монеты [i](блок: Губернатор)[/i]\n"
             "[color=66ccff]Налог:[/color] +3 монеты [i](Губернатор)[/i]\n"
-            "[color=66ccff]Кража:[/color] +2 монеты [i](Полицейский, блок: Полицейский/Следователь)[/i]\n"
+            "[color=66ccff]Кража:[/color] +2 монеты [i](Городовой, блок: Городовой/Следователь)[/i]\n"
             "[color=66ccff]Убийство:[/color] -3 монеты, -1 влияние [i](Убийца, блок: Княжна)[/i]\n"
             "[color=66ccff]Обмен:[/color] взять 2 карты из колоды, вернуть лишние [i](Следователь)[/i]\n"
             "[color=66ccff]Переворот:[/color] -7 монет, -1 влияние [i](нельзя блокировать)[/i]\n\n"
-            "[b][color=ffcc00]Блеф[/color][/b]\nМожно заявить роль, которой у вас нет. Если соперник оспорит, "
-            "и у вас нет роли — вы теряете влияние. Если есть — теряет оспоривший."
+            "[b][color=ffcc00]Порядок оспаривания и блокировок[/color][/b]\n"
+            "1. Заявление действия: соперники могут оспорить наличие карты роли.\n"
+            "2. Блокировка: если никто не оспорил, цель (или любой при Помощи) может заявить блок.\n"
+            "3. Оспаривание блока: игрок может оспорить заявленную карту блокировки."
         )
         content = BoxLayout(orientation="vertical", size_hint_y=None, padding=[10, 0])
         content.bind(minimum_height=content.setter("height"))
-        lbl = Label(text=text, markup=True, size_hint_y=None, halign="left", valign="top", font_size=dp(16))
+        lbl = Label(text=text, markup=True, size_hint_y=None, halign="left", valign="top", font_size=dp(15))
         lbl.bind(width=lambda *x: setattr(lbl, "text_size", (lbl.width, None)))
         lbl.bind(texture_size=lambda widget, size: setattr(widget, "height", size[1]))
         content.add_widget(lbl)
@@ -356,10 +510,12 @@ class RulesScreen(Screen):
 class SetupScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
+        self.storage = Storage()
         self.count = 3
         self.rows = []
         root = BoxLayout(orientation="vertical", padding=15, spacing=10)
-        root.add_widget(Label(text="Настройка игроков", font_size=28))
+        root.add_widget(Label(text="Настройка игроков (Hot-seat)", font_size=28))
+
         top = BoxLayout(size_hint=(1, 0.1), spacing=10)
         top.add_widget(Label(text="Игроков:"))
         self.count_label = Label(text=str(self.count))
@@ -371,11 +527,13 @@ class SetupScreen(Screen):
         top.add_widget(minus)
         top.add_widget(plus)
         root.add_widget(top)
+
         self.rows_box = BoxLayout(orientation="vertical", spacing=5, size_hint_y=None)
         self.rows_box.bind(minimum_height=self.rows_box.setter("height"))
-        scroll = ScrollView(size_hint=(1, 0.7))
-        scroll.add_widget(self.rows_box)
-        root.add_widget(scroll)
+        self.scroll = ScrollView(size_hint=(1, 0.7))
+        self.scroll.add_widget(self.rows_box)
+        root.add_widget(self.scroll)
+
         bottom = BoxLayout(size_hint=(1, 0.1), spacing=10)
         back = Button(text="Назад")
         back.bind(on_press=lambda b: setattr(self.manager, "current", "menu"))
@@ -385,7 +543,13 @@ class SetupScreen(Screen):
         bottom.add_widget(start)
         root.add_widget(bottom)
         self.add_widget(root)
-        self._rebuild_rows()
+
+    def on_pre_enter(self, *args):
+        names = [n.text for n, _ in self.rows]
+        saved_name = self.storage.get_player_name()
+        if names:
+            names[0] = saved_name
+        self._rebuild_rows(existing_names=names)
 
     def _change_count(self, delta):
         names = [n.text for n, _ in self.rows]
@@ -396,11 +560,19 @@ class SetupScreen(Screen):
     def _rebuild_rows(self, existing_names=None):
         self.rows_box.clear_widgets()
         self.rows = []
+        saved_name = self.storage.get_player_name()
+
         for i in range(self.count):
             row = BoxLayout(size_hint_y=None, height=dp(60), spacing=5)
-            default = existing_names[i] if existing_names and i < len(existing_names) else f"Игрок {i + 1}"
+            if existing_names and i < len(existing_names) and existing_names[i]:
+                default = existing_names[i]
+            else:
+                default = saved_name if i == 0 else f"Игрок {i + 1}"
+
             name = make_input(text=default)
             name.size_hint_x = 0.6
+            name.bind(focus=self._on_input_focus)
+
             state = {"human": True}
             btn = Button(text="Человек", size_hint_x=0.4)
             btn.bind(on_press=lambda b, st=state, tb=btn: self._toggle_type(st, tb))
@@ -409,13 +581,25 @@ class SetupScreen(Screen):
             self.rows_box.add_widget(row)
             self.rows.append((name, state))
 
+    def _on_input_focus(self, instance, is_focused):
+        if is_focused and hasattr(self, "scroll"):
+            Clock.schedule_once(lambda dt: self.scroll.scroll_to(instance, padding=dp(20)), 0.15)
+
     def _toggle_type(self, state, btn):
         state["human"] = not state["human"]
         btn.text = "Человек" if state["human"] else "Бот"
 
     def start_game(self, *_):
+        if self.rows:
+            p1_name = self.rows[0][0].text.strip()
+            if p1_name:
+                self.storage.set_player_name(p1_name)
+
         players = [Player(i, n.text.strip() or f"Игрок {i + 1}", s["human"]) for i, (n, s) in enumerate(self.rows)]
-        self.manager.get_screen("game").start(players)
+        gs = self.manager.get_screen("game")
+        gs.is_network = False
+        gs.my_player_id = None
+        gs.start(players)
         self.manager.current = "game"
 
 
@@ -425,35 +609,38 @@ class GameScreen(Screen):
         self.storage = Storage()
         self.is_network = False
         self.is_host = True
+        self.my_player_id = None
         self.host = None
         self.client = None
         self.network_game = None
+
         self._log_seen = 0
         self._active_viewer = None
         self.bots = {}
         self.game = None
         self.engine = None
+        self._current_popup = None
+
         self._exchange_pool = []
         self._exchange_selected = []
         self._exchange_cards = []
         self._exchange_count = 2
-        self._current_popup = None
 
         with self.canvas.before:
             Color(0.12, 0.12, 0.15, 1)
             self.bg_rect = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
 
-        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
 
-        self.status_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        self.status_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(3))
         self.status_box.bind(minimum_height=self.status_box.setter("height"))
         self.status_scroll = ScrollView(size_hint_y=None, height=0, do_scroll_x=False, bar_width=dp(3))
         self.status_scroll.add_widget(self.status_box)
         root.add_widget(self.status_scroll)
 
         self.log_box = BoxLayout(
-            orientation="vertical", size_hint_y=None, padding=(dp(8), dp(4)), spacing=dp(4)
+            orientation="vertical", size_hint_y=None, padding=(dp(8), dp(4)), spacing=dp(3)
         )
         self.log_box.bind(minimum_height=self.log_box.setter("height"))
         self.log_scroll = ScrollView(do_scroll_x=False, scroll_y=0, bar_width=dp(4))
@@ -470,8 +657,8 @@ class GameScreen(Screen):
             available = root.height - self.actions_bar.height - self.hand.height
             self.status_scroll.height = min(
                 self.status_box.minimum_height,
-                root.height * 0.30,
-                max(0, available - dp(112)),
+                root.height * 0.32,
+                max(0, available - dp(100)),
             )
 
         def resize_actions(*_):
@@ -495,6 +682,9 @@ class GameScreen(Screen):
         self.add_widget(root)
 
     def on_leave(self, *args):
+        if self._current_popup:
+            self._current_popup.dismiss()
+            self._current_popup = None
         if self.is_network:
             if self.is_host and self.host:
                 self.host.stop()
@@ -518,11 +708,16 @@ class GameScreen(Screen):
         self.actions_bar.clear_widgets()
         self.log_box.clear_widgets()
         self.hand.clear_widgets()
+
+        if self.is_network:
+            self._active_viewer = self.my_player_id
+
         self.engine.start_turn()
-        Clock.schedule_once(lambda dt: self._tick(), 0.3)
+        Clock.schedule_once(lambda dt: self._tick(), 0.2)
 
     def resume(self, data):
         self.is_network = False
+        self.my_player_id = None
         self.game = game_from_dict(data)
         self.engine = CoupEngine(self.game)
         self.bots = {p.id: Bot() for p in self.game.players if not p.is_human}
@@ -539,12 +734,8 @@ class GameScreen(Screen):
         self.game = game_from_dict(data)
         self._refresh_status()
         self._flush_log()
-
-    def handle_hello(self, name):
-        if self.game and len(self.game.players) > 1:
-            self.game.players[1].name = name
-            self.network_game.broadcast_state()
-            self._refresh_status()
+        if self.is_network:
+            self._update_my_hand()
 
     def handle_network_action(self, action, target):
         if not self.is_network or not self.is_host:
@@ -567,21 +758,52 @@ class GameScreen(Screen):
         target = msg.get("target", "")
         action = msg.get("action")
 
-        if t == "your_turn":
-            self._show_actions(self.game.players[1])
-        elif t == "choose_lose":
-            self._show_interactive_cards(self.game.players[1])
+        if t == "start_game":
+            self.is_network = True
+            self.is_host = False
+            self.my_player_id = msg.get("your_id")
+            self.load_network_state(msg.get("data"))
+            self.manager.current = "game"
+            return
+
+        my_p = self._get_my_player()
+        if t == "your_turn" and my_p:
+            self._show_actions(my_p)
+        elif t == "choose_lose" and my_p:
+            self._show_interactive_cards(my_p)
+        elif t == "player_eliminated" and my_p:
+            self._popup_eliminated(my_p, msg.get("card", ""))
         elif t == "challenge_action":
             text = self._get_challenge_text(action, actor, target)
-            self._popup_yes_no(text, lambda y: self._send_answer(y))
+            self._popup_yes_no("Этап 1: Оспаривание", text, lambda y: self._send_answer(y))
         elif t == "challenge_block":
             act_ru = self._ru_action(action)
-            self._popup_yes_no(f"{actor} заявляет {act_ru} для блокировки. Оспорить?", lambda y: self._send_answer(y))
+            self._popup_yes_no(
+                "Этап 3: Оспаривание блока",
+                f"{actor} заявляет «{act_ru}» для блокировки.\nОспорить его заявление?",
+                lambda y: self._send_answer(y)
+            )
         elif t == "block":
             text = self._get_block_text(action, actor, target)
-            self._popup_block(action, text)
-        elif t == "exchange":
-            self._show_exchange_cards(self.game.players[1], msg.get("pool", []), msg.get("count", 2))
+            self._popup_block(action, "Этап 2: Блокировка", text, player=my_p)
+        elif t == "exchange" and my_p:
+            self._show_exchange_cards(my_p, msg.get("pool", []), msg.get("count", 2))
+
+    def _get_my_player(self):
+        if not self.game:
+            return None
+        target_id = self.my_player_id if self.is_network else self._active_viewer
+        if target_id is None:
+            return None
+        return next((p for p in self.game.players if p.id == target_id), None)
+
+    def _update_my_hand(self):
+        my_p = self._get_my_player()
+        if my_p:
+            cards = [CardWidget(text=c) for c in my_p.influence]
+            self._layout_cards(cards)
+            for card in cards:
+                card.opacity = 1
 
     def _send_action(self, action, target=None):
         if self.client:
@@ -599,24 +821,27 @@ class GameScreen(Screen):
         active_row = None
         for p in self.game.players:
             active = p.alive and p.id == self.game.current
-            row = BoxLayout(size_hint_y=None, height=dp(30), padding=(dp(8), 0), spacing=dp(4))
+            row = BoxLayout(size_hint_y=None, height=dp(28), padding=(dp(6), 0), spacing=dp(4))
 
             if active:
                 with row.canvas.before:
                     Color(0.24, 0.21, 0.13, 1)
                     background = RoundedRectangle(pos=row.pos, size=row.size, radius=[dp(6)])
 
-                def update_background(widget, value, rect=background):
+                def update_bg(widget, value, rect=background):
                     rect.pos = widget.pos
                     rect.size = widget.size
 
-                row.bind(pos=update_background, size=update_background)
+                row.bind(pos=update_bg, size=update_bg)
                 active_row = row
 
+            is_me = (self.is_network and p.id == self.my_player_id)
+            name_prefix = "> " if active else ""
+            name_suffix = " (Вы)" if is_me else ""
             name = Label(
-                text=f"> {p.name}" if active else p.name,
-                font_size="14sp",
-                bold=active,
+                text=f"{name_prefix}{p.name}{name_suffix}",
+                font_size="13sp",
+                bold=active or is_me,
                 color=(1, 0.85, 0.45, 1) if active else (0.9, 0.9, 0.94, 1),
                 halign="left",
                 valign="middle",
@@ -629,11 +854,11 @@ class GameScreen(Screen):
             if p.alive:
                 count = len(p.influence)
                 card_word = plural_ru(count, "карта", "карты", "карт")
-                row.add_widget(Label(text=f"{p.coins} мон.", size_hint_x=None, width=dp(58), font_size="13sp"))
-                row.add_widget(Label(text=f"{count} {card_word}", size_hint_x=None, width=dp(58), font_size="13sp"))
+                row.add_widget(Label(text=f"{p.coins} м.", size_hint_x=None, width=dp(46), font_size="13sp"))
+                row.add_widget(Label(text=f"{count} {card_word}", size_hint_x=None, width=dp(56), font_size="13sp"))
             else:
                 row.add_widget(
-                    Label(text="Выбыл", size_hint_x=None, width=dp(72), font_size="13sp", color=(0.65, 0.65, 0.7, 1))
+                    Label(text="Выбыл", size_hint_x=None, width=dp(64), font_size="13sp", color=(0.65, 0.65, 0.7, 1))
                 )
 
             self.status_box.add_widget(row)
@@ -662,14 +887,14 @@ class GameScreen(Screen):
             widget.text_size = (max(dp(1), width), None)
 
         def resize_entry(widget, size):
-            widget.height = max(dp(24), size[1] + dp(4))
+            widget.height = max(dp(22), size[1] + dp(4))
 
         for line in lines:
             entry = Label(
                 text=line,
                 size_hint_y=None,
-                height=dp(24),
-                font_size="14sp",
+                height=dp(22),
+                font_size="13sp",
                 halign="left",
                 valign="middle",
                 color=(0.9, 0.9, 0.94, 1),
@@ -685,6 +910,8 @@ class GameScreen(Screen):
     def _tick(self):
         self._flush_log()
         self._refresh_status()
+        if self.is_network:
+            self._update_my_hand()
 
         req = self.engine.next_request()
         if req is None:
@@ -713,8 +940,8 @@ class GameScreen(Screen):
             return
         try:
             self.storage.save_game(game_to_dict(self.game))
-        except Exception as e:
-            print(f"Ошибка автосохранения: {e}")
+        except Exception:
+            pass
 
     def _ru_action(self, action):
         mapping = {
@@ -726,29 +953,11 @@ class GameScreen(Screen):
 
     def _get_challenge_text(self, action, actor, target):
         act_ru = self._ru_action(action)
-        if act_ru in ["Губернатор", "Княжна", "Полицейский", "Следователь", "Убийца"]:
-            return f"{actor} заявляет {act_ru} для блокировки. Оспорить?"
-        if act_ru == "Налог":
-            return f"{actor} требует уплаты налога. Оспорить?"
-        if act_ru == "Обмен":
-            return f"{actor} желает сменить амплуа. Помешать?"
-        if act_ru == "Убийство":
-            return f"{actor} готовит убийство {target}. Оспорить?"
-        if act_ru == "Кража":
-            return f"{actor} планирует ограбление {target}. Оспорить?"
-        if act_ru == "Помощь извне":
-            return f"{actor} запросил иностранную помощь. Оспорить?"
-        return f"{actor} использует «{act_ru}». Оспорить?"
+        return f"{actor} объявляет «{act_ru}»" + (f" против {target}." if target else ".") + "\nОспорить наличие карты роли?"
 
     def _get_block_text(self, action, actor, target):
         act_ru = self._ru_action(action)
-        if act_ru == "Помощь извне":
-            return f"{actor} запросил иностранную помощь. Заблокировать?"
-        if act_ru == "Кража":
-            return f"{actor} планирует ограбление {target}. Пресечь?"
-        if act_ru == "Убийство":
-            return f"{actor} готовит покушение на {target}. Предотвратить?"
-        return f"{actor} использует «{act_ru}». Заблокировать?"
+        return f"{actor} применяет «{act_ru}»" + (f" к {target}." if target else ".") + "\nОбъявить блокировку роли?"
 
     def _answer(self, kind, data):
         if kind == "your_turn":
@@ -782,6 +991,21 @@ class GameScreen(Screen):
             self.bots[p.id].choose_lose(p.influence, lambda c: res.append(c))
             return res[0] if res else p.influence[0]
 
+        if kind == "player_eliminated":
+            p, lost_card = data
+            if p.is_human:
+                if not self.is_network:
+                    self._show_pass_screen(p, lambda: self._popup_eliminated(p, lost_card))
+                elif self.is_host:
+                    if p.id == 0:
+                        self._popup_eliminated(p, lost_card)
+                    else:
+                        self.host.broadcast({"type": "player_eliminated", "card": lost_card})
+                else:
+                    self._popup_eliminated(p, lost_card)
+                return _PENDING
+            return True
+
         if kind in ("challenge_action", "challenge_block", "block"):
             p, val = data
             if kind == "challenge_block":
@@ -798,7 +1022,7 @@ class GameScreen(Screen):
                     if p.id == 0:
                         self._dispatch_popup(kind, p, val, actor, target)
                     else:
-                        self.host.broadcast({"type": kind, "action": val, "role": val, "pool": [], "actor": actor, "target": target})
+                        self.host.broadcast({"type": kind, "action": val, "actor": actor, "target": target})
                 else:
                     self._dispatch_popup(kind, p, val, actor, target)
                 return _PENDING
@@ -832,13 +1056,17 @@ class GameScreen(Screen):
     def _dispatch_popup(self, kind, p, val, actor, target):
         if kind == "challenge_action":
             text = self._get_challenge_text(val, actor, target)
-            self._popup_yes_no(text, lambda y: self._submit_answer(y))
+            self._popup_yes_no("Этап 1: Оспаривание", text, lambda y: self._submit_answer(y))
         elif kind == "challenge_block":
             act_ru = self._ru_action(val)
-            self._popup_yes_no(f"{actor} заявляет {act_ru} для блокировки. Оспорить?", lambda y: self._submit_answer(y))
+            self._popup_yes_no(
+                "Этап 3: Оспаривание блока",
+                f"{actor} заявляет «{act_ru}» для блокировки.\nОспорить его заявление?",
+                lambda y: self._submit_answer(y)
+            )
         else:
             text = self._get_block_text(val, actor, target)
-            self._popup_block(val, text)
+            self._popup_block(val, "Этап 2: Блокировка", text, player=p)
 
     def _submit_answer(self, answer):
         if self.is_network and not self.is_host:
@@ -856,7 +1084,6 @@ class GameScreen(Screen):
         self._refresh_status()
 
         content = BoxLayout(orientation="vertical", spacing=dp(15), padding=dp(15))
-        
         lbl = Label(
             text=f"Передайте устройство:\n[b]{player.name}[/b]",
             font_size="18sp",
@@ -884,17 +1111,18 @@ class GameScreen(Screen):
 
     def _pass_ready(self, popup, player, on_ready):
         popup.dismiss()
+        self._current_popup = None
         self._active_viewer = player.id
         self.hand.clear_widgets()
         self._refresh_status()
+        self._update_my_hand()
         on_ready()
 
-    def _popup_yes_no(self, title, cb):
+    def _popup_yes_no(self, stage_title, question_text, cb):
         content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
-        
         lbl = Label(
-            text=title,
-            font_size="16sp",
+            text=question_text,
+            font_size="15sp",
             halign="center",
             valign="middle",
             size_hint=(1, 0.55)
@@ -904,7 +1132,7 @@ class GameScreen(Screen):
 
         btn_box = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint=(1, 0.45))
         popup = Popup(
-            title="Вопрос",
+            title=stage_title,
             title_size="15sp",
             content=content,
             size_hint=(0.85, 0.35),
@@ -914,25 +1142,69 @@ class GameScreen(Screen):
 
         for text, val in [("Да", True), ("Нет", False)]:
             b = Button(text=text, font_size="16sp")
-            b.bind(on_press=lambda x, v=val: (popup.dismiss(), cb(v)))
+            b.bind(on_press=lambda x, v=val: (popup.dismiss(), setattr(self, "_current_popup", None), cb(v)))
             btn_box.add_widget(b)
-            
+
         content.add_widget(btn_box)
         popup.open()
 
-    def _popup_block(self, action, title=None):
+    def _popup_eliminated(self, player, lost_card):
+        content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(15))
+        lbl = Label(
+            text=f"Вы потеряли влияние!\n\nРаскрыта последняя карта:\n[b]{lost_card}[/b]\n\nВы выбываете из игры.",
+            font_size="16sp",
+            markup=True,
+            halign="center",
+            valign="middle",
+            size_hint=(1, 0.65)
+        )
+        lbl.bind(size=lambda w, s: setattr(w, "text_size", (w.width - dp(10), None)))
+        content.add_widget(lbl)
+
+        popup = Popup(
+            title="Поражение",
+            title_size="16sp",
+            content=content,
+            size_hint=(0.85, 0.42),
+            auto_dismiss=False
+        )
+        self._current_popup = popup
+
+        btn = Button(text="Принять", font_size="16sp", size_hint=(1, 0.35))
+        btn.bind(on_press=lambda x: (popup.dismiss(), setattr(self, "_current_popup", None), self._submit_answer(True)))
+        content.add_widget(btn)
+        popup.open()
+
+    def _popup_block(self, action, title=None, text=None, player=None):
         if not title:
             title = f"Блокировать «{ACTION_NAMES.get(action, action)}»?"
-        content = BoxLayout(orientation="vertical", spacing=5, padding=10)
-        popup = Popup(title=title, content=content, size_hint=(0.85, 0.5), auto_dismiss=False)
-        for r in BLOCKERS.get(action, []):
-            b = Button(text=f"Заявить {r}")
-            b.bind(on_press=lambda x, r=r: (popup.dismiss(), self._submit_answer(r)))
-            content.add_widget(b)
-        b = Button(text="Пропустить")
-        b.bind(on_press=lambda x: (popup.dismiss(), self._submit_answer(None)))
-        content.add_widget(b)
+        content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(10))
+
+        if text:
+            lbl = Label(
+                text=text,
+                font_size="15sp",
+                halign="center",
+                valign="middle",
+                size_hint=(1, 0.35)
+            )
+            lbl.bind(size=lambda w, s: setattr(w, "text_size", (w.width - dp(10), None)))
+            content.add_widget(lbl)
+
+        btn_box = BoxLayout(orientation="vertical", spacing=dp(5), size_hint=(1, 0.65 if text else 1))
+        popup = Popup(title=title, content=content, size_hint=(0.85, 0.52 if text else 0.42), auto_dismiss=False)
         self._current_popup = popup
+
+        for r in BLOCKERS.get(action, []):
+            b = Button(text=f"Заявить {r}", font_size="15sp")
+            b.bind(on_press=lambda x, role=r: (popup.dismiss(), setattr(self, "_current_popup", None), self._submit_answer(role)))
+            btn_box.add_widget(b)
+
+        b_pass = Button(text="Пропустить", font_size="15sp")
+        b_pass.bind(on_press=lambda x: (popup.dismiss(), setattr(self, "_current_popup", None), self._submit_answer(None)))
+        btn_box.add_widget(b_pass)
+
+        content.add_widget(btn_box)
         popup.open()
 
     def _show_game_over(self, winner):
@@ -942,9 +1214,35 @@ class GameScreen(Screen):
         content = BoxLayout(orientation="vertical", spacing=10, padding=20)
         content.add_widget(Label(text=f"Победитель: {winner.name}" if winner else "Игра окончена", font_size=24))
         popup = Popup(title="Конец", content=content, size_hint=(0.8, 0.4), auto_dismiss=False)
+        self._current_popup = popup
         b = Button(text="В меню")
-        b.bind(on_press=lambda x: (popup.dismiss(), setattr(self.manager, "current", "menu")))
+        b.bind(on_press=lambda x: (popup.dismiss(), setattr(self, "_current_popup", None), setattr(self.manager, "current", "menu")))
         content.add_widget(b)
+        popup.open()
+
+    def handle_network_disconnect(self, reason="Связь потеряна"):
+        if not self.is_network:
+            return
+
+        # Если матч уже завершен (победитель определен), выход клиента не считается крашем
+        if self.engine and self.engine.is_finished:
+            return
+
+        if self._current_popup:
+            self._current_popup.dismiss()
+            self._current_popup = None
+
+        self.on_leave()
+        self.actions_bar.clear_widgets()
+        self.hand.clear_widgets()
+
+        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(15))
+        content.add_widget(Label(text=f"{reason}.\nПартия прервана.", font_size="16sp", halign="center"))
+        popup = Popup(title="Отключение", content=content, size_hint=(0.85, 0.35), auto_dismiss=False)
+        self._current_popup = popup
+        btn = Button(text="В меню", size_hint=(1, 0.4))
+        btn.bind(on_press=lambda b: (popup.dismiss(), setattr(self, "_current_popup", None), setattr(self.manager, "current", "menu")))
+        content.add_widget(btn)
         popup.open()
 
     def _layout_cards(self, cards, exchange=False):
@@ -1031,10 +1329,13 @@ class GameScreen(Screen):
                 widget, "text_size", (max(dp(1), size[0] - dp(6)), size[1])
             ))
 
-            if act == "coup" and p.coins < 7:
+            if p.coins >= 10 and act != "coup":
                 b.disabled = True
-            if act == "assassinate" and p.coins < 3:
+            elif act == "coup" and p.coins < 7:
                 b.disabled = True
+            elif act == "assassinate" and p.coins < 3:
+                b.disabled = True
+
             if b.disabled:
                 b.background_color = (0.15, 0.15, 0.17, 1)
                 b.disabled_color = (0.63, 0.63, 0.67, 1)
@@ -1047,13 +1348,7 @@ class GameScreen(Screen):
             self.actions_bar, "height", height
         ) if widget.parent is self.actions_bar else None)
 
-        cards = [CardWidget(text=c) for c in p.influence]
-        self._layout_cards(cards)
-        for i, card in enumerate(cards):
-            Clock.schedule_once(
-                lambda dt, crd=card: Animation(opacity=1, duration=0.25, t='out_quad').start(crd),
-                i * 0.08,
-            )
+        self._update_my_hand()
 
     def _show_interactive_cards(self, p):
         self.actions_bar.clear_widgets()
@@ -1139,7 +1434,11 @@ class GameScreen(Screen):
 
             if action in ("steal", "assassinate", "coup"):
                 p = self.game.players[self.game.current]
-                targets = [op for op in self.game.players if op.alive and op.id != p.id]
+                if action == "steal":
+                    targets = [op for op in self.game.players if op.alive and op.id != p.id and op.coins > 0]
+                else:
+                    targets = [op for op in self.game.players if op.alive and op.id != p.id]
+
                 if not targets:
                     button.opacity = 1
                     grid.disabled = False
@@ -1153,13 +1452,16 @@ class GameScreen(Screen):
                     height=min(dp(400), dp(100) + dp(48) * (len(targets) + 1)),
                     auto_dismiss=False,
                 )
+                self._current_popup = popup
 
                 def choose_target(instance, target):
                     popup.dismiss()
+                    self._current_popup = None
                     self._choose_target(action, target)
 
                 def cancel(instance):
                     popup.dismiss()
+                    self._current_popup = None
                     button.opacity = 1
                     grid.disabled = False
 
@@ -1171,7 +1473,6 @@ class GameScreen(Screen):
                 back = Button(text="Отмена", font_size="15sp")
                 back.bind(on_release=cancel)
                 content.add_widget(back)
-                self._current_popup = popup
                 popup.open()
                 return
 
@@ -1215,7 +1516,7 @@ class CoupApp(App):
         return sm
 
     def _on_key_down(self, window, key, scancode, codepoint, modifier):
-        if key == 27:  # Кнопка Back на Android / клавиша Esc на ПК
+        if key == 27:  # Android Back Button / Escape
             sm = self.root
             if sm.current in ("setup", "stats", "rules", "network_menu"):
                 sm.current = "menu"
