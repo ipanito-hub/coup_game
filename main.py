@@ -58,8 +58,19 @@ def plural_ru(n, one, few, many):
 
 def make_input(text="", hint=""):
     return TextInput(
-        text=text, hint_text=hint, multiline=False,
-        size_hint=(1, None), height=dp(48), font_size=dp(18)
+        text=text,
+        hint_text=hint,
+        multiline=False,
+        size_hint=(1, None),
+        height=dp(46),
+        font_size="16sp",
+        foreground_color=(1, 1, 1, 1),
+        background_normal="",
+        background_active="",
+        background_color=(0.2, 0.22, 0.26, 1),
+        cursor_color=(1, 0.8, 0.2, 1),
+        hint_text_color=(0.55, 0.55, 0.6, 1),
+        padding=[dp(12), dp(11), dp(12), dp(11)]
     )
 
 
@@ -141,13 +152,23 @@ class MenuScreen(Screen):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.storage = Storage()
-        layout = BoxLayout(orientation="vertical", padding=dp(25), spacing=dp(8))
+        layout = BoxLayout(orientation="vertical", padding=dp(25), spacing=dp(10))
         layout.add_widget(Label(text="ПЕРЕВОРОТ", font_size="36sp", size_hint=(1, 0.2)))
 
-        profile_box = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint=(1, 0.1))
-        profile_box.add_widget(Label(text="Профиль:", size_hint=(0.3, 1), font_size="16sp", halign="right"))
+        profile_box = BoxLayout(orientation="horizontal", spacing=dp(12), size_hint=(1, None), height=dp(46))
+        
+        lbl_profile = Label(
+            text="Игрок:",
+            size_hint=(0.28, 1),
+            font_size="17sp",
+            bold=True,
+            halign="right",
+            valign="middle"
+        )
+        lbl_profile.bind(size=lambda w, s: setattr(w, "text_size", s))
+        profile_box.add_widget(lbl_profile)
+
         self.name_input = make_input(text=self.storage.get_player_name())
-        # Сохраняем имя сразу при любом изменении текста в поле
         self.name_input.bind(text=lambda inst, val: self.storage.set_player_name(val) if val.strip() else None)
         profile_box.add_widget(self.name_input)
         layout.add_widget(profile_box)
@@ -211,39 +232,57 @@ class HostScreen(Screen):
         super().__init__(**kw)
         self.storage = Storage()
         self.host = None
-        layout = BoxLayout(orientation="vertical", padding=20, spacing=10)
-        layout.add_widget(Label(text="Лобби хоста", font_size=28, size_hint=(1, 0.08)))
+        layout = BoxLayout(orientation="vertical", padding=dp(15), spacing=dp(8))
+        layout.add_widget(Label(text="Лобби хоста", font_size="26sp", bold=True, size_hint=(1, 0.08)))
 
-        top_box = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
-        top_box.add_widget(Label(text="Ваше имя:", size_hint=(0.35, 1)))
+        top_box = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint=(1, None), height=dp(46))
+        lbl_name = Label(text="Ваше имя:", size_hint=(0.35, 1), font_size="16sp", halign="right", valign="middle")
+        lbl_name.bind(size=lambda w, s: setattr(w, "text_size", s))
+        top_box.add_widget(lbl_name)
         self.name_input = make_input(text=self.storage.get_player_name())
         top_box.add_widget(self.name_input)
         layout.add_widget(top_box)
 
-        self.ip_label = Label(text="IP: ...", font_size=16, size_hint=(1, 0.08))
+        # Крупная, яркая строка IP
+        self.ip_label = Label(
+            text="IP: ...",
+            font_size="20sp",
+            bold=True,
+            color=(1, 0.85, 0.3, 1),
+            size_hint=(1, None),
+            height=dp(36)
+        )
         layout.add_widget(self.ip_label)
 
-        layout.add_widget(Label(text="Игроки в лобби (2–6):", font_size=18, size_hint=(1, 0.06)))
-        self.players_box = BoxLayout(orientation="vertical", spacing=5, size_hint_y=None)
+        layout.add_widget(Label(text="Игроки в лобби (2–6):", font_size="17sp", size_hint=(1, 0.06)))
+        self.players_box = BoxLayout(orientation="vertical", spacing=dp(5), size_hint_y=None)
         self.players_box.bind(minimum_height=self.players_box.setter("height"))
         scroll = ScrollView(size_hint=(1, 0.4))
         scroll.add_widget(self.players_box)
         layout.add_widget(scroll)
 
-        bot_ctrl = BoxLayout(orientation="horizontal", spacing=10, size_hint=(1, 0.08))
-        btn_add_bot = Button(text="+ Бот")
+        bot_ctrl = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint=(1, None), height=dp(46))
+        btn_add_bot = Button(text="+ Бот", font_size="16sp")
         btn_add_bot.bind(on_press=self._add_bot)
-        btn_rem_bot = Button(text="− Бот")
+        btn_rem_bot = Button(text="− Бот", font_size="16sp")
         btn_rem_bot.bind(on_press=self._rem_bot)
         bot_ctrl.add_widget(btn_add_bot)
         bot_ctrl.add_widget(btn_rem_bot)
         layout.add_widget(bot_ctrl)
 
-        self.start_btn = Button(text="Начать игру", size_hint=(1, 0.1), background_color=(0.2, 0.6, 0.2, 1))
+        self.start_btn = Button(
+            text="Начать игру",
+            size_hint=(1, None),
+            height=dp(50),
+            font_size="17sp",
+            bold=True,
+            background_normal='',
+            background_color=(0.2, 0.6, 0.2, 1)
+        )
         self.start_btn.bind(on_press=self._start_game)
         layout.add_widget(self.start_btn)
 
-        cancel_btn = Button(text="Отмена", size_hint=(1, 0.08))
+        cancel_btn = Button(text="Отмена", size_hint=(1, None), height=dp(44), font_size="15sp")
         cancel_btn.bind(on_press=self._cancel)
         layout.add_widget(cancel_btn)
 
@@ -1209,15 +1248,70 @@ class GameScreen(Screen):
 
     def _show_game_over(self, winner):
         self.actions_bar.clear_widgets()
+        self.hand.clear_widgets()
         if not self.is_network:
             self.storage.clear_save()
-        content = BoxLayout(orientation="vertical", spacing=10, padding=20)
-        content.add_widget(Label(text=f"Победитель: {winner.name}" if winner else "Игра окончена", font_size=24))
-        popup = Popup(title="Конец", content=content, size_hint=(0.8, 0.4), auto_dismiss=False)
+
+        my_id = self.my_player_id if self.is_network else (0 if self.game and self.game.players[0].is_human and not any(p.is_human for p in self.game.players[1:]) else None)
+        is_winner = (winner is not None and my_id is not None and winner.id == my_id)
+        is_single_or_net = my_id is not None
+
+        content = BoxLayout(orientation="vertical", spacing=dp(15), padding=dp(18))
+
+        if is_single_or_net:
+            if is_winner:
+                title = "ПОБЕДА"
+                text = (
+                    "[size=26sp][b][color=ffcc00]ТРИУМФ![/color][/b][/size]\n\n"
+                    "[size=18sp]Вы устранили всех соперников\nи захватили абсолютную власть![/size]"
+                )
+            else:
+                title = "ПОРАЖЕНИЕ"
+                w_name = winner.name if winner else "Соперник"
+                text = (
+                    "[size=24sp][b][color=cc4444]ИГРА ОКОНЧЕНА[/color][/b][/size]\n\n"
+                    f"[size=18sp]Власть захватил:\n[b]{w_name}[/b][/size]"
+                )
+        else:
+            title = "КОНЕЦ ИГРЫ"
+            w_name = winner.name if winner else "Ничья"
+            text = f"[size=22sp]Победитель партии:\n[b][color=ffcc00]{w_name}[/color][/b][/size]"
+
+        lbl = Label(
+            text=text,
+            markup=True,
+            halign="center",
+            valign="middle",
+            size_hint=(1, 0.65)
+        )
+        lbl.bind(size=lambda w, s: setattr(w, "text_size", (w.width - dp(10), None)))
+        content.add_widget(lbl)
+
+        btn = Button(
+            text="В главное меню",
+            font_size="18sp",
+            bold=True,
+            size_hint=(1, 0.35),
+            background_normal='',
+            background_color=(0.2, 0.55, 0.25, 1) if is_winner else (0.3, 0.32, 0.38, 1)
+        )
+
+        popup = Popup(
+            title=title,
+            title_size="20sp",
+            content=content,
+            size_hint=(0.9, 0.52),
+            auto_dismiss=False
+        )
         self._current_popup = popup
-        b = Button(text="В меню")
-        b.bind(on_press=lambda x: (popup.dismiss(), setattr(self, "_current_popup", None), setattr(self.manager, "current", "menu")))
-        content.add_widget(b)
+
+        def go_to_menu(instance):
+            popup.dismiss()
+            self._current_popup = None
+            self.manager.current = "menu"
+
+        btn.bind(on_release=go_to_menu)
+        content.add_widget(btn)
         popup.open()
 
     def handle_network_disconnect(self, reason="Связь потеряна"):
