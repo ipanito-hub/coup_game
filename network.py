@@ -12,18 +12,20 @@ class NetworkHost:
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(('0.0.0.0', port))
         self.sock.listen(5)
-        self.clients = []
-        self.client_names = []
+        self.clients = []  # Список словарей: [{"conn": conn, "name": name, "id": id}]
+        self.bots_count = 0
         self.running = True
+
+        self.on_lobby_change = None
         self.on_action = None
         self.on_answer = None
-        self.on_hello = None
+        self.on_disconnect = None
+
         self.thread = threading.Thread(target=self._accept_loop, daemon=True)
         self.thread.start()
 
     @staticmethod
     def get_local_ip():
-        # 1. Попытка через подключение к внешнему роутеру (даже без интернета)
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(0.5)
@@ -35,7 +37,6 @@ class NetworkHost:
         except Exception:
             pass
 
-        # 2. Попытка через публичный DNS (если есть интернет)
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(0.5)
@@ -47,26 +48,20 @@ class NetworkHost:
         except Exception:
             pass
 
-        # 3. Fallback через имя хоста
-        try:
-            ip = socket.gethostbyname(socket.gethostname())
-            if not ip.startswith("127."):
-                return ip
-        except Exception:
-            pass
-
         return "127.0.0.1"
 
     def _accept_loop(self):
         while self.running:
             try:
                 conn, addr = self.sock.accept()
-                self.clients.append(conn)
-                threading.Thread(target=self._client_loop, args=(conn,), daemon=True).start()
+                client_item = {"conn": conn, "addr": addr, "name": "Игрок", "id": None}
+                self.clients.append(client_item)
+                threading.Thread(target=self._client_loop, args=(client_item,), daemon=True).start()
             except OSError:
                 break
 
-    def _client_loop(self, conn):
+    def _client_loop(self, client_item):
+        conn = client_item["conn"]
         buffer = ""
         while self.running:
             try:
@@ -79,41 +74,56 @@ class NetworkHost:
                     line = line.strip()
                     if not line:
                         continue
-                    message = json.loads(line)
-                    t = message.get("type")
+                    msg = json.loads(line)
+                    t = msg.get("type")
+
                     if t == "hello":
-                        self.client_names.append(message.get("name", "Клиент"))
-                        if self.on_hello:
-                            self.on_hello(message.get("name"))
+                        client_item["name"] = msg.get("name", "Клиент")
+                        if self.on_lobby_change:
+                            self.on_lobby_change()
                     elif t == "action" and self.on_action:
-                        self.on_action(message["action"], message.get("target"))
+                        self.on_action(msg["action"], msg.get("target"))
                     elif t == "answer" and self.on_answer:
-                        self.on_answer(message["answer"])
+                        self.on_answer(msg["answer"])
             except (OSError, json.JSONDecodeError):
                 break
+
         try:
             conn.close()
         except OSError:
             pass
-        if conn in self.clients:
-            self.clients.remove(conn)
+
+        if client_item in self.clients:
+            self.clients.remove(client_item)
+
+        if self.on_lobby_change:
+            self.on_lobby_change()
         if self.on_disconnect:
             self.on_disconnect()
 
     def broadcast(self, message):
         payload = (json.dumps(message, ensure_ascii=False) + '\n').encode('utf-8')
-        for conn in self.clients[:]:
+        for item in self.clients[:]:
             try:
-                conn.sendall(payload)
+                item["conn"].sendall(payload)
             except OSError:
-                if conn in self.clients:
-                    self.clients.remove(conn)
+                if item in self.clients:
+                    self.clients.remove(item)
+
+    def broadcast_lobby(self, host_name):
+        players_list = [{"name": host_name, "is_bot": False, "is_host": True}]
+        for c in self.clients:
+            players_list.append({"name": c["name"], "is_bot": False, "is_host": False})
+        for b in range(self.bots_count):
+            players_list.append({"name": f"Бот {b+1}", "is_bot": True, "is_host": False})
+
+        self.broadcast({"type": "lobby_update", "players": players_list})
 
     def stop(self):
         self.running = False
-        for conn in self.clients:
+        for item in self.clients:
             try:
-                conn.close()
+                item["conn"].close()
             except OSError:
                 pass
         self.clients.clear()
@@ -124,15 +134,38 @@ class NetworkHost:
 
 
 class NetworkClient:
-    def __init__(self, host_ip='127.0.0.1', port=DEFAULT_PORT, on_state=None, on_event=None, on_disconnect=None):
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.connect((host_ip, port))
-        self.running = True
+    def __init__(self, host_ip='127.0.0.1', port=DEFAULT_PORT, on_state=None, on_event=None,
+                 on_disconnect=None, on_connect_error=None, on_lobby=None):
+        self.host_ip = host_ip
+        self.port = port
+        self.sock = None
+        self.running = False
+        self.my_player_id = None
+
         self.on_state = on_state
         self.on_event = on_event
         self.on_disconnect = on_disconnect
-        self.thread = threading.Thread(target=self._recv_loop, daemon=True)
-        self.thread.start()
+        self.on_connect_error = on_connect_error
+        self.on_lobby = on_lobby
+
+        threading.Thread(target=self._connect_thread, daemon=True).start()
+
+    def _connect_thread(self):
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.settimeout(4.0)
+            self.sock.connect((self.host_ip, self.port))
+            self.sock.settimeout(None)
+            self.running = True
+            threading.Thread(target=self._recv_loop, daemon=True).start()
+        except Exception as e:
+            if self.sock:
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+            if self.on_connect_error:
+                self.on_connect_error(str(e))
 
     def _recv_loop(self):
         buffer = ""
@@ -148,32 +181,43 @@ class NetworkClient:
                     if not line:
                         continue
                     message = json.loads(line)
-                    if message.get("type") == "state" and self.on_state:
+                    t = message.get("type")
+
+                    if t == "lobby_update" and self.on_lobby:
+                        self.on_lobby(message.get("players", []))
+                    elif t == "start_game":
+                        self.my_player_id = message.get("your_id")
+                        if self.on_event:
+                            self.on_event(message)
+                    elif t == "state" and self.on_state:
                         self.on_state(message["data"])
                     elif self.on_event:
                         self.on_event(message)
             except (OSError, json.JSONDecodeError):
                 break
-        
+
         was_running = self.running
         self.stop()
         if was_running and self.on_disconnect:
             self.on_disconnect()
-        self.stop()
 
     def send(self, message):
+        if not self.running or not self.sock:
+            return
         try:
             payload = (json.dumps(message, ensure_ascii=False) + '\n').encode('utf-8')
             self.sock.sendall(payload)
         except OSError:
-            pass
+            self.stop()
 
     def stop(self):
         self.running = False
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
 
 
 class NetworkGame:
