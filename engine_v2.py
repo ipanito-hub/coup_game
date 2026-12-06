@@ -2,18 +2,18 @@
 import random
 from collections import Counter
 
-ROLES = ["Губернатор", "Убийца", "Княжна", "Полицейский", "Следователь"]
+ROLES = ["Губернатор", "Убийца", "Княжна", "Городовой", "Следователь"]
 
 BLOCKERS = {
     "foreign_aid": ["Губернатор"],
     "assassinate": ["Княжна"],
-    "steal": ["Полицейский", "Следователь"],
+    "steal": ["Городовой", "Следователь"],
 }
 
 ACTION_ROLE = {
     "tax": "Губернатор",
     "assassinate": "Убийца",
-    "steal": "Полицейский",
+    "steal": "Городовой",
     "exchange": "Следователь",
 }
 
@@ -77,11 +77,10 @@ class Game:
 
 
 class CoupEngine:
-    """Итеративный движок. Внешний цикл: next_request() → submit(answer)."""
-
     def __init__(self, game):
         self.g = game
         self._queue = []
+        self.is_finished = False
 
     def next_request(self):
         if not self._queue:
@@ -99,7 +98,6 @@ class CoupEngine:
     def _ask(self, kind, data, callback):
         self._queue.append((kind, data, callback))
 
-    # ---------- утилиты ----------
     def alive(self):
         return self.g.alive_players()
 
@@ -113,28 +111,74 @@ class CoupEngine:
         self.g.deck.append(card)
         self.g.rng.shuffle(self.g.deck)
 
-    # ---------- потеря влияния ----------
-    def lose_influence(self, player, callback):
+    def lose_influence(self, player, callback=None):
         if not player.influence:
-            callback()
+            if callback:
+                callback()
             return
+
+        # 1. Если осталась 1 карта — автоматический сброс
+        if len(player.influence) == 1:
+            lost_card = player.influence.pop(0)
+            player.revealed.append(lost_card)
+            self.g.add_log(f"  [ВЫБЫВАНИЕ] {player.name} теряет последнюю карту ({lost_card}) и выбывает!")
+
+            def proceed_after_elimination(_answer=None):
+                alive = self.alive()
+                if len(alive) <= 1:
+                    self.is_finished = True
+                    winner = alive[0] if alive else None
+                    if winner:
+                        self.g.add_log(f"[ПОБЕДА] {winner.name}")
+                    self._ask("game_over", winner, None)
+                    return
+                if callback:
+                    callback()
+
+            if player.is_human:
+                self._ask("player_eliminated", (player, lost_card), proceed_after_elimination)
+            else:
+                proceed_after_elimination()
+            return
+
+        # 2. Если карт больше одной — выбор карты для сброса
         self._ask("choose_lose", player,
-                  lambda choice: self._reveal(player, choice, callback))
+                  lambda chosen_card, p=player: self._reveal(p, chosen_card, callback))
+
+    def confirm_elimination(self):
+        """Вызывается из UI по нажатию кнопки 'Принять' после гибели."""
+        if self.state == "waiting_elimination_ack" and self.pending_influence_loss:
+            player, callback = self.pending_influence_loss
+            self.pending_influence_loss = None
+            self.state = "action"
+            if callback:
+                callback()
 
     def _reveal(self, player, card, callback):
         if card not in player.influence:
-            self.lose_influence(player, callback)
-            return
+            card = player.influence[0]
 
         player.influence.remove(card)
         player.revealed.append(card)
-        self.g.add_log(f"  [КАРТА] {player.name} вскрывает: {card}")
-        callback()
+        self.g.add_log(f"  [КАРТА] {player.name} теряет карту: {card}")
 
-    # ---------- ход ----------
+        alive = self.alive()
+        if len(alive) <= 1:
+            self.is_finished = True
+            winner = alive[0] if alive else None
+            if winner:
+                self.g.add_log(f"[ПОБЕДА] {winner.name}")
+            self._ask("game_over", winner, None)
+            return
+
+        if callback:
+            callback()
+
     def start_turn(self):
-        if len(self.alive()) <= 1:
-            winner = self.alive()[0] if self.alive() else None
+        alive = self.alive()
+        if len(alive) <= 1:
+            self.is_finished = True
+            winner = alive[0] if alive else None
             if winner:
                 self.g.add_log(f"[ПОБЕДА] {winner.name}")
             self._ask("game_over", winner, None)
@@ -164,14 +208,12 @@ class CoupEngine:
 
         if action == "assassinate":
             if player.coins < 3:
-                self.g.add_log(f"  [ВНИМАНИЕ] {player.name}: недостаточно монет для убийства")
                 self._ask("your_turn", player,
                           lambda result, p=player: self.perform_action(p, result[0], result[1]))
                 return
             player.coins -= 3
         elif action == "coup":
             if player.coins < 7:
-                self.g.add_log(f"  [ВНИМАНИЕ] {player.name}: недостаточно монет для переворота")
                 self._ask("your_turn", player,
                           lambda result, p=player: self.perform_action(p, result[0], result[1]))
                 return
@@ -182,23 +224,23 @@ class CoupEngine:
         else:
             self.open_action_challenge_window()
 
-    # ---------- оспаривание действия ----------
     def open_action_challenge_window(self):
         self.challenge_queue = list(self.opponents(self.pending_player.id))
         self._ask_next_challenger()
 
     def _ask_next_challenger(self):
-        if not self.challenge_queue:
-            self.open_block_window()
-            return
-        p = self.challenge_queue.pop(0)
-        self._ask("challenge_action", (p, ACTION_NAMES[self.pending_action]),
-                  lambda yes, p=p: self._on_challenge(p, yes))
+        while self.challenge_queue:
+            p = self.challenge_queue.pop(0)
+            if p.alive:
+                self._ask("challenge_action", (p, self.pending_action),
+                          lambda yes, p=p: self._on_challenge(p, yes))
+                return
+        self.open_block_window()
 
     def _on_challenge(self, player, yes):
         if yes:
             self.action_challenger = player
-            self.g.add_log(f"  [ОСПАРИВАНИЕ] {player.name} оспаривает!")
+            self.g.add_log(f"  [ОСПАРИВАНИЕ] {player.name} оспаривает действие!")
             self.resolve_action_challenge()
         else:
             self._ask_next_challenger()
@@ -214,26 +256,38 @@ class CoupEngine:
             new_card = self.draw_card()
             if new_card:
                 actor.influence.append(new_card)
-            self.lose_influence(challenger, self.open_block_window)
+
+            if self.pending_target and challenger.id == self.pending_target.id:
+                self.lose_influence(challenger, self.resolve_effect)
+            else:
+                self.lose_influence(challenger, self.open_block_window)
         else:
             self.g.add_log(f"  [БЛЕФ] {actor.name} блефовал! Действие отменено.")
             self.lose_influence(actor, self.end_turn)
 
-    # ---------- блокировка ----------
     def open_block_window(self):
         if not BLOCKERS.get(self.pending_action):
             self.resolve_effect()
             return
-        self.block_queue = list(self.opponents(self.pending_player.id))
+
+        if self.pending_action in ("steal", "assassinate"):
+            if self.pending_target and self.pending_target.alive:
+                self.block_queue = [self.pending_target]
+            else:
+                self.block_queue = []
+        else:
+            self.block_queue = list(self.opponents(self.pending_player.id))
+
         self._ask_next_blocker()
 
     def _ask_next_blocker(self):
-        if not self.block_queue:
-            self.resolve_effect()
-            return
-        p = self.block_queue.pop(0)
-        self._ask("block", (p, self.pending_action),
-                  lambda role, p=p: self._on_block(p, role))
+        while self.block_queue:
+            p = self.block_queue.pop(0)
+            if p.alive:
+                self._ask("block", (p, self.pending_action),
+                          lambda role, p=p: self._on_block(p, role))
+                return
+        self.resolve_effect()
 
     def _on_block(self, player, role):
         if role:
@@ -244,7 +298,6 @@ class CoupEngine:
         else:
             self._ask_next_blocker()
 
-    # ---------- оспаривание блокировки ----------
     def open_block_challenge_window(self):
         self.block_challenge_queue = [
             p for p in self.g.players
@@ -253,13 +306,14 @@ class CoupEngine:
         self._ask_next_block_challenger()
 
     def _ask_next_block_challenger(self):
-        if not self.block_challenge_queue:
-            self.g.add_log("  [БЛОК] Блокировка принята. Действие отменено.")
-            self.end_turn()
-            return
-        p = self.block_challenge_queue.pop(0)
-        self._ask("challenge_block", (p, self.block_role_claim),
-                  lambda yes, p=p: self._on_block_challenge(p, yes))
+        while self.block_challenge_queue:
+            p = self.block_challenge_queue.pop(0)
+            if p.alive:
+                self._ask("challenge_block", (p, self.block_role_claim),
+                          lambda yes, p=p: self._on_block_challenge(p, yes))
+                return
+        self.g.add_log("  [БЛОК] Блокировка принята. Действие отменено.")
+        self.end_turn()
 
     def _on_block_challenge(self, player, yes):
         if yes:
@@ -287,11 +341,13 @@ class CoupEngine:
         self.g.add_log("  [БЛОК] Блокировка сработала. Действие отменено.")
         self.end_turn()
 
-    # ---------- эффект ----------
     def resolve_effect(self):
+        if self.is_finished:
+            return
         a = self.pending_action
         actor = self.pending_player
         target = self.pending_target
+
         if a == "income":
             actor.coins += 1
             self.g.add_log(f"  [ДОХОД] {actor.name} получает 1 монету")
@@ -317,13 +373,15 @@ class CoupEngine:
             self._ask("exchange", (actor, pool, count),
                       lambda chosen: self._finish_exchange(actor, pool, count, chosen))
             return
-        if a == "assassinate":
-            self.g.add_log(f"  [УБИЙСТВО] {actor.name} убивает {target.name}")
-        elif a == "coup":
-            self.g.add_log(f"  [ПЕРЕВОРОТ] {actor.name} свергает {target.name}")
-        if a in ("assassinate", "coup"):
+        elif a == "assassinate":
+            self.g.add_log(f"  [УБИЙСТВО] {actor.name} устраняет {target.name}")
             self.lose_influence(target, self.end_turn)
             return
+        elif a == "coup":
+            self.g.add_log(f"  [ПЕРЕВОРОТ] {actor.name} свергает {target.name}")
+            self.lose_influence(target, self.end_turn)
+            return
+
         self.end_turn()
 
     def _finish_exchange(self, actor, pool, count, chosen):
@@ -331,14 +389,14 @@ class CoupEngine:
         if (
             not isinstance(chosen, (list, tuple))
             or len(chosen) != count
-            or any(not isinstance(card, str) for card in chosen)
+            or any(not isinstance(c, str) for c in chosen)
         ):
             self._ask("exchange", (actor, pool, count),
                       lambda answer: self._finish_exchange(actor, pool, count, answer))
             return
 
         kept = Counter(chosen)
-        if any(quantity > available[card] for card, quantity in kept.items()):
+        if any(qty > available[c] for c, qty in kept.items()):
             self._ask("exchange", (actor, pool, count),
                       lambda answer: self._finish_exchange(actor, pool, count, answer))
             return
@@ -349,10 +407,10 @@ class CoupEngine:
         self.g.rng.shuffle(self.g.deck)
         self.end_turn()
 
-    # ---------- конец хода ----------
     def end_turn(self):
         alive = self.alive()
         if len(alive) <= 1:
+            self.is_finished = True
             winner = alive[0] if alive else None
             if winner:
                 self.g.add_log(f"[ПОБЕДА] {winner.name}")
