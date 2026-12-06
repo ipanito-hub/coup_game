@@ -34,7 +34,7 @@ p4a.branch = v2024.01.21
 orientation = portrait
 
 # (bool) Indicate if the application should be fullscreen
-fullscreen = 0
+fullscreen = 1
 
 # (list) Permissions
 android.permissions = INTERNET,ACCESS_NETWORK_STATE,ACCESS_WIFI_STATE,CHANGE_WIFI_MULTICAST_STATE
