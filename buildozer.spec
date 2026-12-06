@@ -22,7 +22,7 @@ source.exclude_exts = spec
 source.exclude_dirs = tests, bin, venv, .github, .git
 
 # (str) Application versioning (method 1)
-version = 0.1
+version = 0.2
 
 # (list) Application requirements
 requirements = python3,kivy==2.3.0
@@ -40,7 +40,7 @@ fullscreen = 0
 android.permissions = INTERNET,ACCESS_NETWORK_STATE,ACCESS_WIFI_STATE,CHANGE_WIFI_MULTICAST_STATE
 
 # (int) Target Android API
-android.api = 33
+android.api = 35
 
 # (int) Minimum API your APK will support
 android.minapi = 24
