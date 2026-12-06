@@ -631,7 +631,7 @@ class GameScreen(Screen):
             self.bg_rect = Rectangle(pos=self.pos, size=self.size)
         self.bind(pos=self._update_bg, size=self._update_bg)
 
-        root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        root = BoxLayout(orientation="vertical", padding=(dp(10), dp(36), dp(10), dp(28)), spacing=dp(6))
 
         self.status_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(3))
         self.status_box.bind(minimum_height=self.status_box.setter("height"))
